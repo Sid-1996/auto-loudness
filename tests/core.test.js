@@ -55,6 +55,13 @@ test('gatedLufs：相對門檻把停頓區塊排除', () => {
   assert.ok(near(r, -10.691, 1e-3), 'got ' + r);
 });
 
+test('gatedLufs：tail 只計最後 N 個區塊，且與先 slice 再算完全相同', () => {
+  const blocks = [0.1, 0.1, 0.0001, 0.01, 0.01, 0.01];
+  assert.ok(near(gatedLufs(blocks, 3), gatedLufs(blocks.slice(-3)), 1e-9));
+  assert.equal(gatedLufs(blocks, 0), gatedLufs(blocks));   // 0／省略＝全部
+  assert.equal(gatedLufs([0.01], 5), gatedLufs([0.01]));   // tail 超過長度也不出錯
+});
+
 test('histLufs：不到 30 秒不算數', () => {
   const h = new Uint32Array(140);
   h[100] = 299;

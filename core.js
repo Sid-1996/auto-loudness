@@ -28,12 +28,16 @@
 
   /* ───────────── 響度量測（BS.1770 風格） ───────────── */
   // 先去掉 -70 LUFS 以下，再去掉低於平均 10 dB 的區塊（排除停頓）
-  function gatedLufs(blocks) {
-    const a = blocks.filter(m => m > ABS_GATE_MS);
-    if (!a.length) return null;
-    const m1 = meanOf(a);
-    const b = a.filter(m => m > m1 * 0.1);
-    return msToLufs(meanOf(b.length ? b : a));
+  // tail：只看最後 N 個區塊（內容腳本每 tick 都呼叫，避免 slice 產生垃圾）
+  function gatedLufs(blocks, tail) {
+    const start = tail ? Math.max(0, blocks.length - tail) : 0;
+    let n = 0, sum = 0;
+    for (let i = start; i < blocks.length; i++) { const m = blocks[i]; if (m > ABS_GATE_MS) { n++; sum += m; } }
+    if (!n) return null;
+    const gate = (sum / n) * 0.1;
+    let n2 = 0, sum2 = 0;
+    for (let i = start; i < blocks.length; i++) { const m = blocks[i]; if (m > ABS_GATE_MS && m > gate) { n2++; sum2 += m; } }
+    return msToLufs(n2 ? sum2 / n2 : sum / n);
   }
 
   // 整支影片的被動量測：140 格直方圖（0.5 dB/格），至少 30 秒才算數

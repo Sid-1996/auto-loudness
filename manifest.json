@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Auto Loudness",
-  "version": "3.1.2",
+  "version": "3.2.0",
   "description": "BS.1770 響度標準化（平順漸變）+ 多訊號場景辨識 + 隱式學習你的音量習慣",
   "permissions": [
     "storage"

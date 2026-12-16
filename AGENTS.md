@@ -25,10 +25,12 @@
 | `ui.css` / `ui.js` | **共用設計系統**：色彩/圓角/間距/字階/狀態色 token、深色淺色、四個頁面共用；含刻度尺、增益條、進度條的繪製工具 |
 | `popup.html/js` | 工具列彈窗：即時狀態、這支太大聲/太小聲、網站開關、場景固定、護欄開關、重設 |
 | `welcome.html/js` | 設定引導頁（首次安裝/更新自動開啟）：① 自動啟動 ② 釘選 ③ 舒適音量 ④ 無痕 ⑤ 進階 |
-| `calibrate.html/js` | **音量測試**頁：合成測試音，讓使用者調到舒服的音量並存成目標 |
+| `calibrate.html/js` | **音量測試**頁：播放測試音（`sounds/` 有真實錄音就用，沒有才用合成音），讓使用者調到舒服的音量並存成目標 |
 | `options.html/js` | 進階設定：停用網站、LLM（Ollama / OpenAI 相容）、檢視學到的資料 |
 | `icons/` | 16/32/48/128 PNG（用純 Python 繪製，均衡器長條圖樣） |
+| `sounds/` | 音量測試用的真實錄音（`voice.ogg` 等人聲、`game.ogg` 爆炸；找不到就用合成音）。要換成自己的錄音看 `sounds/README.md` |
 | `tests/core.test.js` | **測試腳本**（Node、零外部依賴）：`node tests/core.test.js`。覆蓋響度計算、學習權重與限幅、目標響度推算、場景防抖動、漸變數學 |
+| `tests/sound-check.js` | 音量測試三個合成音的健全性檢查：`node tests/sound-check.js`（零外部依賴，直接從 `calibrate.js` 抽 `genSpeech/genMusic/genAction` 來跑）。輸出峰值／RMS／波峰因數／DC／過零率／諧波性／頻譜質心／近似 LUFS，並把 WAV 寫到 `%TEMP%` 方便試聽 |
 
 ## 音訊處理（content.js）
 訊號鏈：`media element → MediaElementSource → GainNode(AGC) → WaveShaper(軟限幅) → destination`
@@ -37,11 +39,14 @@
 
 - **響度**：K 加權 → 每 100ms 一個區塊的均方（**左右聲道功率相加**，BS.1770 做法）→ 絕對門檻 -70 LUFS、相對門檻 -10 dB（`gatedLufs`）。區塊先除以 `v²`（網站元素音量），得到「內容本身」的響度。
 - **計時**：全域 `setInterval(150ms)` 遍歷 `active` 引擎；用 `ctx.currentTime` 差補算漏掉的樣本，分頁被節流也不會漏。
-- **增益公式**：`g = clamp(O − C, −cut, +boost) − 20·log10(v0)`。`O` 是目標響度，`C` 是內容響度，`v0` 是**這支影片開始時**的網站音量（固定基準）。輸出 = `O + 20·log10(v/v0)`，所以網站音量鍵是**相對調整**，不會和 AGC 對抗，也不會被換場景／重算增益時還原。`vC` 則是「已認可的目前音量」，只用來算學習用的 dB 差。
-- **平順漸變**：所有增益變更都經過 `rampTo()`（`GainNode.gain.setTargetAtTime`），以時間常數往目標逼近：降增益用場景的 `tauDown`（快，怕太吵）、升增益用 `tauUp`（慢，怕突然變大聲）；護欄固定 0.6 秒、彈窗回饋 0.25 秒。`this.gT`＝目標增益、`this.g`＝實際套用值（每 150ms 從 `gain.gain.value` 讀回）。
+- **增益公式**：`g = clamp(O − C, −cut, +boost) − 20·log10(v0)`。`O` 是目標響度，`C` 是內容響度，`v0` 是**這支影片第一次真的有聲音時**的網站音量（固定基準；靜音期間不記，避免開聲時被當成猛調大 → 爆音）。輸出 = `O + 20·log10(v/v0)`，所以網站音量鍵是**相對調整**，不會和 AGC 對抗，也不會被換場景／重算增益時還原。`vC` 則是「已認可的目前音量」，只用來算學習用的 dB 差。
+  **例外（防炸耳）**：近 1.5 秒內沒有使用者操作（pointer/key/wheel）卻發生音量變化，代表是**網站自己改的**（TikTok／抖音的自動音量、廣告）→ 直接重新定基準（`v0 = vC = v`），輸出不受影響、也不學習；只有使用者操作造成的音量變化才是「相對調整」。
+- **平順漸變**：所有增益變更都經過 `rampTo()`（`GainNode.gain.setTargetAtTime`），以時間常數往目標逼近：降增益用場景的 `tauDown`（快，怕太吵）、升增益用 `tauUp`（慢，怕突然變大聲）；一般護欄 0.6 秒、即時護欄 0.12 秒、彈窗回饋 0.25 秒。`this.gT`＝目標增益、`this.g`＝實際套用值（每 150ms 從 `gain.gain.value` 讀回）。
 - **階段**（`this.phase`）：
-  1. `calibrating`：新影片先以 0.15 秒漸變壓到 `START_DB=-9`；≥3 個區塊（0.3 秒）後給第一次估計（tc 0.25），之後小幅修正（tc 1.0）；累積 `CAL_BLOCKS=30` 個有效區塊（> -50 LUFS）後鎖定（聲音零碎時 `CAL_MAX_MS=15s` 且 ≥10 個也鎖）。鎖定時記下 `estC = Cs + bias`，之後換場景／重算增益都用它。
-  2. `locked`：增益不再隨音量起伏漂移。**護欄**：當前內容響度比鎖定估計高出 `GUARD_DB=9` dB 以上時才再往下壓一次（只降不升、冷卻 5 秒、使用者剛調音量 3 秒內不動作、`settings.guard=false` 可關）；下壓量記在 `this.gOff`，換場景時不會被還原。
+  1. `calibrating`：新影片先以 0.15 秒漸變壓到 `START_DB=-9`；≥3 個區塊（0.3 秒）後給第一次估計（tc 0.25），之後小幅修正（tc 1.0）；**校準期間最多只加 `CAL_BOOST_MAX=6` dB**（片頭淡入／靜音容易被誤估成「很小聲」，猛加會炸耳）；累積 `CAL_BLOCKS=30` 個有效區塊（> -50 LUFS）後鎖定（聲音零碎時 `CAL_MAX_MS=15s` 且 ≥10 個也鎖）。鎖定時記下 `estC = Cs + bias`，並以 tc 2 秒慢速補上被上限壓住的增益。
+  2. `locked`：增益不再隨音量起伏漂移。**護欄**（`settings.guard=false` 可關，只降不升，下壓量記在 `this.gOff`，換場景不會被還原）分兩級：
+     - 即時護欄（防炸耳）：短窗約 1 秒超出目標 `GUARD_FAST_DB=7` dB → 立刻下壓（tc `GUARD_FAST_TAU=0.12` 秒）、冷卻 1.5 秒、使用者剛調音量 0.8 秒內不動作。
+     - 一般護欄：3 秒長窗超出 `GUARD_DB=9` dB → 下壓（tc `GUARD_TAU=0.6` 秒）、冷卻 5 秒、使用者剛調音量 3 秒內不動作。
 - **軟限幅**：`WaveShaper` 曲線，線性到 `knee` 後以 tanh 收斂到 0.97。**不用 `DynamicsCompressorNode`**（Chrome 的自動補償增益會破壞響度校準）。
 - **場景**（`SCENES`）：`speech / action / music / short`，各有 `cut/boost`（speech 15/12、action 18/9、music 10/6、short 15/12）與 `knee`。`tauDown/tauUp/o` 欄位目前已不使用。
 - **接管條件**（`maybeHook`）：元素在播放、未靜音、`canHook`（blob/同源/有 `crossorigin` 才行，**跨來源無 CORS 會整個變靜音**）、網站未停用、且 `audioReady()`。
@@ -141,6 +146,7 @@ llmCache: { "host|title|channel": scene }
   其中 `網站重複接管同一個媒體元素 → 使用靜音替代節點` 來自 `mainworld.js`（MAIN world，頁面 Console 可見）：出現它是**正常**的，代表「本擴充先接管、網站（例如 B站 的響度正規化）拿到靜音替代節點」，沒有它反而可能代表順序反過來。
 - 修改 `content.js` 後務必跑 `node --check content.js`；它是單一 IIFE，新增功能請沿用現有的區段註解（`/* ── … ── */`）。
 - 查「擴充功能到底有沒有作用」：Console 過濾 `[AutoLoudness]`（`hooked` / `locked` / `ctx →` / `heal:`），或直接打 `__ALD()`。
+- **跨世界診斷橋**（自動化工具看不到隔離世界的 console 時用）：網址加上 `#ald-debug` 後，在頁面 main world 執行 `window.postMessage({type:'ald-status-probe'},'*')`，content script 會回傳 `{type:'ald-status', ...diagSnapshot()}`（含 `v0dB`、`volume`、`contentLufs`、`estLufs`、`targetLufs`、`outputLufs`、`guardOff`、`stallMs` 等）。沒有 `#ald-debug` 時完全不回應，一般使用者不受影響。
 - 改完檔案一定要在 `chrome://extensions` 按「重新載入」，否則 Chrome 還是跑舊碼。
 - **改動純邏輯要同時改 `core.js` 並跑測試**：`node tests/core.test.js`（Node 內建 assert、零外部依賴；`core.js` 同時被內容腳本與 service worker 使用）。
 - 檔案路徑含中文（`D:\下載\auto-loudness`），在 PowerShell 操作時注意編碼；寫入檔案用 UTF-8。

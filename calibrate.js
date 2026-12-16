@@ -70,17 +70,108 @@ function normalize(x, peak) {
 }
 const SECS = 8, N = SR * SECS;
 
-function genSpeech() { // 語音頻譜雜訊 + 音節與停頓的起伏
+/* 人聲：聲門脈衝（有諧波）激發三段共振峰（母音），加上子音的噪音與停頓。
+   舊版是「白噪音 → 帶通」，只有嘶嘶聲、沒有諧波與共振峰，聽起來像壞掉，
+   響度也不像人聲（諧波少 → K 加權後偏低）。 */
+function genSpeech() {
   const x = new Float32Array(N), r = rng(7);
-  for (let i = 0; i < N; i++) x[i] = r() * 2 - 1;
-  biquad('hp', 300, 0.707)(x); biquad('lp', 3400, 0.707)(x); biquad('lp', 2200, 0.5)(x);
-  for (let i = 0; i < N; i++) {
-    const t = i / SR;
-    const syl = 0.5 + 0.5 * Math.sin(2 * Math.PI * (3.8 * t + 0.35 * Math.sin(2 * Math.PI * 0.6 * t)));
-    const phrase = clamp(2.2 * Math.sin(2 * Math.PI * 0.45 * t) + 0.9, 0, 1);
-    x[i] *= (0.12 + 0.88 * syl * syl) * (0.08 + 0.92 * phrase);
+  const VOW = {                                   // 母音：[F1, F2, F3]
+    a: [730, 1090, 2440], e: [530, 1840, 2480], i: [300, 2290, 3010],
+    o: [570, 840, 2410], u: [320, 870, 2240], n: [280, 1200, 2400]
+  };
+  const BW = [90, 110, 160];                      // 共振峰頻寬（男聲）
+  const PH = [                                    // 三個樂句：[子音, 母音]
+    [[null, 'a'], ['s', 'i'], [null, 'e'], ['t', 'o'], [null, 'u']],
+    [['s', 'a'], [null, 'i'], ['t', 'e'], [null, 'o'], [null, 'n']],
+    [[null, 'a'], ['s', 'i'], [null, 'e'], ['t', 'u'], [null, 'a']]
+  ];
+  /* 時間軸：子音 45~65ms、母音 150~220ms、句間停頓 0.30~0.45s；樂句循環使用直到填滿 */
+  const segs = [];
+  let t = 0.08, pi = 0;
+  while (t < SECS - 0.35) {
+    const ph = PH[pi++ % PH.length];
+    for (const [c, v] of ph) {
+      if (t > SECS - 0.35) break;
+      if (c) { const d = 0.045 + r() * 0.02; segs.push({ t, d, c }); t += d; }
+      const d = 0.15 + r() * 0.07; segs.push({ t, d, v }); t += d;
+    }
+    t += 0.30 + r() * 0.15;
   }
-  return normalize(x, 0.5);
+  /* 每個樣本的母音、子音、包絡 */
+  const vIdx = new Int8Array(N).fill(-1), vList = [];
+  const cType = new Int8Array(N), cEnv = new Float32Array(N), env = new Float32Array(N);
+  const atk = 0.022 * SR, rel = 0.035 * SR;
+  for (const s of segs) {
+    const i0 = Math.round(s.t * SR), n = Math.round(s.d * SR);
+    for (let i = 0; i < n; i++) {
+      const j = i0 + i; if (j >= N) break;
+      const a = Math.min(1, i / atk) * Math.min(1, (n - i) / rel);
+      if (s.v) { if (!vList.includes(VOW[s.v])) vList.push(VOW[s.v]); vIdx[j] = vList.indexOf(VOW[s.v]); env[j] = a; }
+      else { cType[j] = (s.c === 's' || s.c === 'sh') ? 1 : 2; cEnv[j] = 0.5 * a; }
+    }
+  }
+  /* 聲門脈衝：基頻 122Hz、整句緩降、微微顫動；用低通把單點脈衝磨成聲門波（不然會像「喀」聲、波峰因數過大） */
+  const imp = new Float32Array(N);
+  let ph = 0;
+  for (let i = 0; i < N; i++) {
+    const tt = i / SR;
+    const f0 = 122 * (1 - 0.10 * tt / SECS) * (1 + 0.02 * Math.sin(2 * Math.PI * 4.6 * tt)) * (1 + 0.004 * (r() - 0.5));
+    ph += f0 / SR;
+    if (ph >= 1) { ph -= 1; imp[i] += 1; }
+    imp[i] += (r() - 0.5) * 0.012;                // 氣音
+  }
+  biquad('lp', 900, 0.707)(imp); biquad('lp', 900, 0.9)(imp); biquad('lp', 900, 0.9)(imp);
+  /* 子音噪音：齒音再亮一級（但不要太刺） */
+  const nz = new Float32Array(N), r2 = rng(31);
+  for (let i = 0; i < N; i++) nz[i] = r2() * 2 - 1;
+  biquad('hp', 1800, 0.707)(nz);
+  const nzS = new Float32Array(nz);
+  biquad('hp', 2600, 0.707)(nzS); biquad('lp', 9000, 0.707)(nzS);
+  /* 三段共振峰濾波（係數隨母音變化，每 32 個樣本更新一次） */
+  const res = [0, 1, 2].map(() => ({ y1: 0, y2: 0, a1: 0, a2: 0, g: 0.05 }));
+  const cur = [700, 1150, 2500], Fw = [1, 0.5, 0.28];
+  const tune = (f, k) => {
+    const rr = Math.exp(-Math.PI * BW[k] / SR), w = 2 * Math.PI * f / SR;
+    res[k].a1 = 2 * rr * Math.cos(w); res[k].a2 = -rr * rr; res[k].g = 1 - rr;
+  };
+  cur.forEach(tune);
+  const vox = new Float32Array(N), cons = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    if ((i & 31) === 0) {
+      const target = vIdx[i] >= 0 ? vList[vIdx[i]] : null;
+      for (let k = 0; k < 3; k++) {
+        if (target) cur[k] += (target[k] - cur[k]) * 0.25;
+        tune(cur[k], k);
+      }
+    }
+    const exc = imp[i] * env[i];
+    let s = 0;
+    for (let k = 0; k < 3; k++) {
+      const o = res[k];
+      const y = o.g * exc + o.a1 * o.y1 + o.a2 * o.y2;
+      o.y2 = o.y1; o.y1 = y;
+      s += y * Fw[k];
+    }
+    vox[i] = s;
+    if (cType[i] === 1) cons[i] = nzS[i] * cEnv[i];
+    else if (cType[i] === 2) cons[i] = nz[i] * cEnv[i] * 0.6;
+  }
+  /* 分開設定電平：母音主體、子音只是點綴（不然又會變成一片嘶聲） */
+  const gainTo = (a, rms) => {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += a[i] * a[i];
+    const k = rms / (Math.sqrt(s / a.length) || 1);
+    for (let i = 0; i < a.length; i++) a[i] *= k;
+  };
+  gainTo(vox, 0.1);
+  gainTo(cons, 0.011);
+  for (let i = 0; i < N; i++) x[i] = vox[i] + cons[i];
+  biquad('hp', 70, 0.707)(x);                     // 去掉直流偏移
+  let mx = 0;
+  for (let i = 0; i < N; i++) mx = Math.max(mx, Math.abs(x[i]));
+  const k = 0.5 / (mx || 1);
+  for (let i = 0; i < N; i++) x[i] *= k;
+  return x;
 }
 function genMusic() { // Am – C – F – G 的和弦，每秒一次撥奏，尾音首尾相接
   const x = new Float32Array(N);
@@ -99,22 +190,36 @@ function genMusic() { // Am – C – F – G 的和弦，每秒一次撥奏，�
   }
   return normalize(x, 0.5);
 }
-function genAction() { // 低頻隆隆聲 + 突發爆音（平均響度由爆音主導）
+/* 遊戲／爆炸：低頻爆炸（頻率下滑的正弦）＋敲擊暫態＋背景隆隆。
+   舊版是「白噪音爆音」，聽起來只是「嘶」一聲，不像爆炸也沒有低頻衝擊。 */
+function genAction() {
   const x = new Float32Array(N), r = rng(11);
+  /* 背景：極低頻隆隆（噪音連續低通兩次） */
   const rumble = new Float32Array(N);
   for (let i = 0; i < N; i++) rumble[i] = r() * 2 - 1;
-  biquad('lp', 140, 0.707)(rumble); biquad('lp', 140, 0.707)(rumble);
-  for (let i = 0; i < N; i++) x[i] = rumble[i] * 1.4;
-  for (const at of [1.0, 3.2, 5.0, 7.1]) {
-    const i0 = Math.floor(at * SR), len = Math.floor(1.2 * SR);
-    const burst = new Float32Array(len);
-    for (let i = 0; i < len; i++) burst[i] = r() * 2 - 1;
-    biquad('hp', 100, 0.707)(burst); biquad('lp', 4500, 0.707)(burst);
-    for (let i = 0; i < len; i++) {
+  biquad('lp', 90, 0.707)(rumble); biquad('lp', 90, 0.707)(rumble);
+  for (let i = 0; i < N; i++) x[i] = rumble[i] * 2.4;
+  /* 一次爆炸：90→30Hz 的下滑正弦＋短促噪音裂聲＋長尾 */
+  const boom = (at, amp, f0, f1, len) => {
+    const i0 = Math.round(at * SR), n = Math.round(len * SR);
+    const nz = new Float32Array(n);
+    for (let i = 0; i < n; i++) nz[i] = r() * 2 - 1;
+    biquad('lp', 2600, 0.707)(nz);
+    let ph = 0;
+    for (let i = 0; i < n; i++) {
       const t = i / SR;
-      x[(i0 + i) % N] += burst[i] * (1 - Math.exp(-t / 0.004)) * Math.exp(-t * 0.28);
+      const f = f1 + (f0 - f1) * Math.exp(-t / 0.09);
+      ph += 2 * Math.PI * f / SR;
+      const body = Math.min(1, t / 0.006) * Math.exp(-t / (len * 0.32));
+      const crack = nz[i] * Math.exp(-t / 0.035);
+      const j = (i0 + i) % N;
+      x[j] += amp * body * (Math.sin(ph) + 0.22 * Math.sin(2 * ph)) + amp * 0.45 * crack;
     }
-  }
+  };
+  boom(0.9, 1.0, 92, 30, 1.5);
+  boom(3.1, 0.75, 110, 42, 1.0);
+  boom(4.9, 1.0, 84, 28, 1.7);
+  boom(6.9, 0.65, 125, 48, 0.9);
   return normalize(x, 0.5);
 }
 const sGet = async keys => (window.chrome?.storage?.local ? await window.chrome.storage.local.get(keys) : {});
@@ -123,7 +228,8 @@ const toBuffer = x => { const b = new AudioBuffer({ numberOfChannels: 2, length:
 
 // 與擴充功能量測相同的鏈：K 加權 → 左右聲道功率相加 → 區塊門檻平均
 async function measure(buf) {
-  const off = new OfflineAudioContext(2, buf.length, SR);
+  const len = Math.max(1, Math.ceil(buf.duration * SR));   // 內建錄音可能是 44.1kHz 立體聲，離線渲染統一在 SR
+  const off = new OfflineAudioContext(2, len, SR);
   const src = off.createBufferSource(); src.buffer = buf;
   const hp = off.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 38.13547; hp.Q.value = 0.5003;
   const sh = off.createBiquadFilter(); sh.type = 'highshelf'; sh.frequency.value = 1681.974; sh.gain.value = 3.9998;
@@ -136,6 +242,26 @@ async function measure(buf) {
     blocks.push(s / bs);
   }
   return gatedLufs(blocks);
+}
+// 內建錄音：sounds/<file>.wav（也接受 .ogg / .mp3 / .m4a，見 sounds/README.md）。
+// 有檔案就用真人的聲音；沒有就退回合成音。
+const real = {};
+function realUrl(name) {
+  try { return window.chrome?.runtime?.getURL ? chrome.runtime.getURL('sounds/' + name) : null; } catch { return null; }
+}
+async function loadSound(k) {
+  for (const ext of ['wav', 'ogg', 'mp3', 'm4a']) {
+    const url = realUrl((k.file || k.kind) + '.' + ext);
+    if (!url) break;
+    try {
+      const r = await fetch(url);
+      if (!r.ok) continue;
+      const b = await ensureCtx().decodeAudioData(await r.arrayBuffer());
+      real[k.kind] = (k.file || k.kind) + '.' + ext;
+      return b;
+    } catch { /* 解不開就試下一種 */ }
+  }
+  return toBuffer(k.gen());
 }
 
 /* ───────── 播放（多接一個 Analyser 節點做波形回饋，不影響輸出） ───────── */
@@ -177,9 +303,9 @@ window.addEventListener('pagehide', stopSound);
 
 /* ───────── 介面 ───────── */
 const KINDS = [
-  { kind: 'speech', title: '① 人聲', tag: '必做', desc: '像聽人說話、Podcast、教學影片。按「播放」後，調到你覺得聽起來舒服、不吃力也不刺耳的大小。', def: -26, gen: genSpeech },
-  { kind: 'music', title: '② 音樂', tag: '選做', desc: '像聽歌、MV、背景音樂。可以跳過，沿用預設（比人聲略大一點）。', def: -25, gen: genMusic },
-  { kind: 'action', title: '③ 遊戲／爆炸聲', tag: '選做', desc: '含突然的大聲效果音，像遊戲實況、電影預告。請調到「爆音出現時也不會嚇到」的程度。', def: -27, gen: genAction },
+  { kind: 'speech', title: '① 人聲', tag: '必做', desc: '像聽人說話、Podcast、教學影片。按「播放」後，調到你覺得聽起來舒服、不吃力也不刺耳的大小。', def: -26, gen: genSpeech, file: 'voice' },
+  { kind: 'music', title: '② 音樂', tag: '選做', desc: '像聽歌、MV、背景音樂。可以跳過，沿用預設（比人聲略大一點）。', def: -25, gen: genMusic, file: 'music' },
+  { kind: 'action', title: '③ 遊戲／爆炸聲', tag: '選做', desc: '含突然的大聲效果音，像遊戲實況、電影預告。請調到「爆音出現時也不會嚇到」的程度。', def: -27, gen: genAction, file: 'game' },
 ];
 const results = {};
 let saved = null;       // 目前已儲存的 settings.target
@@ -334,9 +460,10 @@ function buildCard(k) {
   const meterBox = el('div', { className: 'wave__meter' }, meter);
   const wave = el('div', { className: 'wave' }, waveBox, meterBox);
 
+  const descNode = el('p', { className: 'card__desc', textContent: k.desc });
   const card = el('section', { className: 'card', id: 'card-' + k.kind },
     el('div', { className: 'card__head' }, el('div', { className: 'card__title', textContent: k.title }), el('span', { className: 'pill pill--idle', textContent: k.tag })),
-    el('p', { className: 'card__desc', textContent: k.desc }),
+    descNode,
     el('div', { className: 'btn-row' }, playBtn, rampBtn),
     slider,
     el('div', { className: 'meta' }, label, num),
@@ -347,6 +474,7 @@ function buildCard(k) {
   $('cards').append(card);
 
   st.nodes = { now, gap, state: stateLine, num };
+  st.desc = descNode;
   st.canvas = canvas; st.meter = meter; st.idle = idle;
   st.gfx = canvas.getContext('2d');
 
@@ -484,9 +612,10 @@ async function refreshCurrent() {
   for (const k of KINDS) buildCard(k);
   renderSummary();
   if (!raf) loop();
-  for (const k of KINDS) { // 合成並量測（約一兩秒），完成後才開放播放
-    const buf = toBuffer(k.gen());
+  for (const k of KINDS) { // 載入（內建錄音優先，沒有才合成）並量測，完成後才開放播放
+    const buf = await loadSound(k);
     sounds[k.kind] = { buf, raw: await measure(buf) };
+    if (real[k.kind] && ui[k.kind].desc) ui[k.kind].desc.textContent = k.desc + '（使用內建錄音檔 sounds/' + real[k.kind] + '）';
     ui[k.kind].enable();
   }
 })();
