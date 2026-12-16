@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto Loudness — 自動響度標準化・自動音量調整 Chrome 擴充</title>
+<meta name="description" content="Auto Loudness 是免費開源的 Chrome 擴充：影片開頭自動校準音量、之後鎖定，不再忽大忽小。以 BS.1770 響度量測（LUFS）與你的聽感習慣學習，支援 B站、YouTube 與任何有影片的網站。">
+<meta name="keywords" content="自動音量調整, 響度標準化, 音量平衡, 音量忽大忽小, LUFS, BS.1770, Chrome 擴充, bilibili 音量, YouTube 音量, loudness normalization, auto volume, volume equalizer">
+<link rel="canonical" href="https://sid-1996.github.io/auto-loudness/">
+<link rel="icon" href="assets/icon128.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Auto Loudness">
+<meta property="og:locale" content="zh_TW">
+<meta property="og:title" content="Auto Loudness — 自動響度標準化・自動音量調整 Chrome 擴充">
+<meta property="og:description" content="影片開頭自動校準音量、之後鎖定，不再忽大忽小。以 BS.1770 響度量測，學習你的聽感習慣。免費開源。">
+<meta property="og:url" content="https://sid-1996.github.io/auto-loudness/">
+<meta property="og:image" content="https://sid-1996.github.io/auto-loudness/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Auto Loudness — 自動響度標準化 Chrome 擴充">
+<meta name="twitter:description" content="影片開頭自動校準音量、之後鎖定，不再忽大忽小。免費開源。">
+<meta name="twitter:image" content="https://sid-1996.github.io/auto-loudness/assets/social-preview.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Auto Loudness",
+  "operatingSystem": "Chrome 111+ (Windows, macOS, Linux)",
+  "applicationCategory": "BrowserApplication",
+  "description": "自動響度標準化 Chrome 擴充：影片開頭自動校準音量、之後鎖定，以 BS.1770 響度量測並學習使用者的聽感習慣。",
+  "url": "https://sid-1996.github.io/auto-loudness/",
+  "downloadUrl": "https://github.com/Sid-1996/auto-loudness/releases/latest",
+  "codeRepository": "https://github.com/Sid-1996/auto-loudness",
+  "license": "https://opensource.org/licenses/MIT",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "TWD" },
+  "inLanguage": "zh-Hant"
+}
+</script>
+<style>
+  :root{
+    --bg:#0b0e15; --bg2:#111725; --card:#141b2a; --line:#243049;
+    --fg:#e8edf7; --sub:#9aa7bd; --dim:#6f7d96; --acc:#5a9bff; --acc2:#3ddc97;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.7 "Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif}
+  a{color:var(--acc);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 24px}
+  header{position:sticky;top:0;z-index:5;background:rgba(11,14,21,.85);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+  header .wrap{display:flex;align-items:center;gap:14px;height:60px}
+  header img{width:28px;height:28px;border-radius:7px}
+  header b{font-size:17px}
+  header nav{margin-left:auto;display:flex;gap:20px;font-size:14px}
+  header nav a{color:var(--sub)}
+  @media(max-width:760px){header nav{display:none}}
+  .hero{padding:72px 0 48px;display:grid;grid-template-columns:1.1fr .9fr;gap:48px;align-items:center}
+  @media(max-width:860px){.hero{grid-template-columns:1fr;padding:48px 0 24px}}
+  .pill{display:inline-block;padding:5px 12px;border-radius:999px;background:rgba(90,155,255,.12);color:#b7d0ff;font-size:13px;letter-spacing:.3px;border:1px solid rgba(90,155,255,.25)}
+  h1{font-size:44px;line-height:1.25;margin:18px 0 14px;letter-spacing:.5px}
+  @media(max-width:560px){h1{font-size:32px}}
+  .lead{font-size:19px;color:var(--sub);margin:0 0 26px}
+  .cta{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+  .btn{display:inline-flex;align-items:center;gap:8px;padding:12px 22px;border-radius:12px;font-weight:700;font-size:15px}
+  .btn.p{background:var(--acc);color:#07101f}
+  .btn.p:hover{text-decoration:none;filter:brightness(1.08)}
+  .btn.s{border:1px solid var(--line);color:var(--fg);background:var(--card)}
+  .btn.s:hover{text-decoration:none;border-color:#3a4b6d}
+  .meta{color:var(--dim);font-size:13px}
+  .hero-shot{text-align:center}
+  .hero-shot img{width:260px;max-width:100%;border-radius:16px;border:1px solid var(--line);box-shadow:0 24px 60px rgba(0,0,0,.5)}
+  section{padding:56px 0;border-top:1px solid var(--line)}
+  h2{font-size:28px;margin:0 0 8px}
+  .sub{color:var(--sub);margin:0 0 28px}
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  @media(max-width:860px){.grid{grid-template-columns:1fr 1fr}}
+  @media(max-width:560px){.grid{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
+  .card h3{margin:0 0 6px;font-size:17px}
+  .card p{margin:0;color:var(--sub);font-size:14.5px}
+  .steps{counter-reset:s;display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:20px}
+  @media(max-width:760px){.steps{grid-template-columns:1fr}}
+  .step{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;position:relative}
+  .step::before{counter-increment:s;content:counter(s);position:absolute;top:-14px;left:18px;width:30px;height:30px;border-radius:9px;background:var(--acc);color:#07101f;font-weight:800;display:flex;align-items:center;justify-content:center;font-size:14px}
+  .step h3{margin:8px 0 4px;font-size:16px}
+  .step p{margin:0;color:var(--sub);font-size:14.5px}
+  .shots{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+  @media(max-width:760px){.shots{grid-template-columns:1fr}}
+  .shot{text-align:center}
+  .shot img{width:100%;max-height:420px;object-fit:cover;object-position:top;border-radius:14px;border:1px solid var(--line);background:#fff}
+  .shot span{display:block;margin-top:8px;color:var(--sub);font-size:14px}
+  details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 20px;margin-bottom:10px}
+  summary{cursor:pointer;font-weight:700}
+  details p{color:var(--sub);margin:10px 0 0;font-size:15px}
+  code{background:#1a2335;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:13px}
+  pre{background:#0e1422;border:1px solid var(--line);border-radius:12px;padding:14px 16px;overflow:auto;font-size:13.5px;color:#c9d6ee}
+  ol.install{padding-left:22px;color:var(--sub)}
+  ol.install li{margin:6px 0}
+  footer{border-top:1px solid var(--line);padding:32px 0 48px;color:var(--dim);font-size:14px}
+  footer .wrap{display:flex;flex-wrap:wrap;gap:18px;align-items:center}
+  footer nav{margin-left:auto;display:flex;gap:18px;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <img src="assets/icon128.png" alt="Auto Loudness 圖示">
+    <b>Auto Loudness</b>
+    <nav>
+      <a href="#features">功能</a>
+      <a href="#how">怎麼運作</a>
+      <a href="#install">安裝</a>
+      <a href="#faq">常見問題</a>
+      <a href="privacy.html">隱私權</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<div class="wrap hero">
+  <div>
+    <span class="pill">Chrome 擴充 · Manifest V3 · 免費開源 (MIT)</span>
+    <h1>自動響度標準化，讓影片不再忽大忽小</h1>
+    <p class="lead">看影片不用再一直手動調音量：<strong>影片一開頭自動校準到你舒服的音量，之後整支鎖定</strong>。以 BS.1770（LUFS）量測內容響度，並從你的調整習慣越用越貼合。</p>
+    <div class="cta">
+      <a class="btn p" href="https://github.com/Sid-1996/auto-loudness/releases/latest">下載最新版（GitHub Releases）</a>
+      <a class="btn s" href="https://github.com/Sid-1996/auto-loudness">在 GitHub 看原始碼</a>
+    </div>
+    <div class="meta">需求：Chrome 111 以上 · 所有資料只存在本機 · 沒有廣告、沒有追蹤</div>
+  </div>
+  <div class="hero-shot">
+    <img src="assets/popup-dark.png" alt="Auto Loudness 工具列彈窗：即時響度、目標響度、增益與學習進度">
+  </div>
+</div>
+
+<section id="features">
+  <div class="wrap">
+    <h2>功能</h2>
+    <p class="sub">解決「有些影片特別大聲要調小、下一支又太小聲要調大」的痛點。</p>
+    <div class="grid">
+      <div class="card"><h3>開頭校準、之後鎖定</h3><p>新影片在約 3 秒內校準增益就鎖定，播放中不再隨音量起伏抽動；需要時只有可關閉的護欄把誇張爆音往下壓。</p></div>
+      <div class="card"><h3>BS.1770 響度量測</h3><p>K 加權、絕對與相對門檻的 LUFS 量測，得到「內容本身」的響度，而不是被網站音量影響的數字。</p></div>
+      <div class="card"><h3>目標音量由你決定</h3><p>音量測試頁播放合成測試音，調到舒服的音量存成目標；也可以直接輸入數值。</p></div>
+      <div class="card"><h3>越用越貼合</h3><p>從你手動調整音量的行為學習全站／場景／時段／網站／網站×場景的偏移，彈窗透明顯示學習進度。</p></div>
+      <div class="card"><h3>場景辨識</h3><p>判斷人聲教學、音樂、遊戲動作、短影音並使用不同上限；可選本機 Ollama 或自訂端點，不啟用就完全不連網。</p></div>
+      <div class="card"><h3>B站 換片相容</h3><p>B站 播放器內建的響度正規化會搶同一個 &lt;video&gt;；擴充以靜音替代節點讓播放器正常換片，聲音仍由本擴充輸出。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <h2>怎麼運作</h2>
+    <p class="sub">訊號鏈：<code>media element → GainNode → 軟限幅 → 喇叭</code>，量測分支不影響輸出。</p>
+    <div class="steps">
+      <div class="step"><h3>量測內容響度</h3><p>雙聲道功率相加的 K 加權 LUFS，每 100ms 一個區塊，經絕對 −70 LUFS 與相對 −10 dB 門檻。</p></div>
+      <div class="step"><h3>校準並鎖定</h3><p>開頭 3 秒內得到估計，鎖定後增益不再漂移；漸變用時間常數平滑，避免忽然變大聲。</p></div>
+      <div class="step"><h3>學習與護欄</h3><p>你調整音量時學習偏移；內容比預期大聲 9 dB 以上才觸發護欄，只往下壓、有冷卻時間、可關閉。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <h2>安裝</h2>
+    <p class="sub">目前以未封裝方式載入（免費、開源，不經過商店）。</p>
+    <ol class="install">
+      <li>到 <a href="https://github.com/Sid-1996/auto-loudness/releases/latest">Releases</a> 下載 <code>auto-loudness-x.y.z.zip</code> 並解壓縮到一個資料夾（內含 <code>manifest.json</code>）。</li>
+      <li>開啟 Chrome 的 <code>chrome://extensions</code>，打開右上角「開發人員模式」。</li>
+      <li>點「載入未封裝項目」，選擇剛剛解壓縮的資料夾。</li>
+      <li>重新整理有影片的頁面並開始播放；第一次可依引導頁設定「開頭全自動」。</li>
+    </ol>
+    <p class="meta">修改檔案後請到 <code>chrome://extensions</code> 按「重新載入」，再重新整理分頁。</p>
+  </div>
+</section>
+
+<section id="shots">
+  <div class="wrap">
+    <h2>畫面</h2>
+    <p class="sub">深色／淺色皆支援，所有頁面共用同一套設計系統。</p>
+    <div class="shots">
+      <div class="shot"><img src="assets/calibrate-dark.png" alt="音量測試頁：播放合成測試音並儲存舒適音量" loading="lazy"><span>音量測試：找出你的舒適音量</span></div>
+      <div class="shot"><img src="assets/welcome-dark.png" alt="首次安裝引導頁：自動啟動、釘選、舒適音量、無痕" loading="lazy"><span>引導頁：一次設定好</span></div>
+      <div class="shot"><img src="assets/options-light.png" alt="進階設定：停用網站、LLM 分類、檢視學到的資料" loading="lazy"><span>進階設定：透明可控制</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="wrap">
+    <h2>常見問題 FAQ</h2>
+    <p class="sub">更多圖文說明與已知限制見 <a href="https://github.com/Sid-1996/auto-loudness#readme">GitHub README</a>。</p>
+    <details><summary>為什麼有些影片音量特別大聲或特別小聲？</summary><p>不同來源的母帶響度差很多（從 −30 LUFS 到 −8 LUFS 都有）。本擴充量測內容響度後，把每支影片校正到你的目標響度。</p></details>
+    <details><summary>播放中為什麼不再自動調音量？</summary><p>這是刻意設計：播放中持續變動會變成干擾。只在影片開頭校準一次並鎖定；想再調可用彈窗的「這支太大聲／太小聲」，它也會被學起來。</p></details>
+    <details><summary>支援 B站（bilibili）嗎？同一分頁換片會卡住嗎？</summary><p>支援。B站 播放器內建的響度正規化會和本擴充搶同一個 &lt;video&gt;，已用 <code>mainworld.js</code> 處理這個衝突，換片與自動播放都正常。</p></details>
+    <details><summary>支援 YouTube、Netflix、Disney+ 嗎？</summary><p>YouTube 可用。有 DRM 的串流服務通常會擋外部音訊接管，這類網站會自動略過，不會把聲音弄成靜音。</p></details>
+    <details><summary>會不會把資料傳到網路上？</summary><p>不會。設定、學習資料、影片記憶只存在本機。只有你主動啟用 LLM 場景分類時，才會把主機名／標題／頻道送到你自己設定的端點。</p></details>
+    <details><summary>要錢嗎？</summary><p>不用。專案以 MIT License 開源，沒有廣告、沒有付費功能。</p></details>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>© 2026 Sid · MIT License</span>
+    <nav>
+      <a href="https://github.com/Sid-1996/auto-loudness">GitHub</a>
+      <a href="https://github.com/Sid-1996/auto-loudness/releases/latest">Releases</a>
+      <a href="https://github.com/Sid-1996/auto-loudness/issues">回報問題</a>
+      <a href="privacy.html">隱私權政策</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

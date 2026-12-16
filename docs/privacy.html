@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>隱私權政策 — Auto Loudness</title>
+<meta name="description" content="Auto Loudness 隱私權政策：所有設定與學習資料只存在你的瀏覽器本機，不收集、不上傳、沒有追蹤與廣告。">
+<link rel="canonical" href="https://sid-1996.github.io/auto-loudness/privacy.html">
+<link rel="icon" href="assets/icon128.png">
+<style>
+  body{margin:0;background:#0b0e15;color:#e8edf7;font:16px/1.75 "Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif}
+  .wrap{max-width:820px;margin:0 auto;padding:48px 24px 72px}
+  a{color:#5a9bff}
+  h1{font-size:32px;margin:0 0 6px}
+  h2{font-size:20px;margin:34px 0 8px}
+  p,li{color:#b9c4d8}
+  .meta{color:#6f7d96;font-size:14px}
+  code{background:#1a2335;border:1px solid #243049;border-radius:6px;padding:1px 6px;font-size:13px}
+  nav{margin-bottom:28px;font-size:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav><a href="./">← Auto Loudness 首頁</a></nav>
+  <h1>隱私權政策</h1>
+  <p class="meta">適用於 Chrome 擴充功能「Auto Loudness」 · 生效日：2026-12-16</p>
+
+  <h2>一、我們不收集任何個人資料</h2>
+  <p>Auto Loudness 不做分析、不埋追蹤、沒有廣告，也不會把任何資料傳送給開發者或第三方。所有計算都在你的瀏覽器內完成。</p>
+
+  <h2>二、擴充功能儲存在你本機的資料</h2>
+  <p>擴充功能使用瀏覽器提供的 <code>chrome.storage.local</code> 儲存下列資料，僅存在你的裝置上：</p>
+  <ul>
+    <li>設定：停用的網站、網站固定場景、護欄開關、學習開關、目標響度。</li>
+    <li>學習資料：依網站／場景／時段累計的音量偏移、習慣基準、影片記憶（僅存影片識別與響度／時長數值，不存影片內容）。</li>
+    <li>引導頁狀態與可選的 LLM 設定（服務端點、模型名稱）。</li>
+  </ul>
+  <p>這些資料不會離開你的裝置；你可以在擴充功能的選項頁查看或清除，或移除擴充功能一併刪除。</p>
+
+  <h2>三、網路連線</h2>
+  <p>擴充功能預設<strong>完全不連網</strong>。唯一的例外出現在你主動在「進階設定」啟用 LLM 場景分類時：擴充功能會把目前影片的主機名稱、標題與頻道名稱送到<strong>你自己設定的</strong>端點（例如本機 Ollama 或你填寫的 OpenAI 相容服務）。開發者不會收到這些請求。</p>
+
+  <h2>四、權限用途</h2>
+  <ul>
+    <li><code>storage</code>：儲存上述設定與學習資料。</li>
+    <li><code>&lt;all_urls&gt;</code>：在所有 http/https 影音網站上量測媒體元素的響度並套用音量調整。</li>
+  </ul>
+  <p>擴充功能不讀取也不修改網頁內容、密碼、表單或瀏覽紀錄。</p>
+
+  <h2>五、選用功能與第三方</h2>
+  <p>若你自行啟用 LLM 分類，該端點的隱私政策適用於你送出的標題／頻道等中繼資料；本擴充不控制第三方服務。</p>
+
+  <h2>六、變更</h2>
+  <p>政策變更時會更新本頁並調整生效日；重大變更會在擴充功能之說明中註明。原始碼公開於 <a href="https://github.com/Sid-1996/auto-loudness">GitHub</a>，可自行檢視。</p>
+
+  <h2>七、聯絡方式</h2>
+  <p>有任何隱私相關問題，請在 <a href="https://github.com/Sid-1996/auto-loudness/issues">GitHub Issues</a> 提出。</p>
+
+  <hr style="border:0;border-top:1px solid #243049;margin:40px 0">
+
+  <h2>English (summary)</h2>
+  <p>Auto Loudness does not collect, transmit, or sell any personal data. Settings, learned offsets and video memory are stored only in your browser's <code>chrome.storage.local</code>. The extension makes no network requests unless you enable the optional LLM scene classifier, in which case metadata (host, title, channel) is sent only to the endpoint you configure. Permissions: <code>storage</code> (local settings) and <code>&lt;all_urls&gt;</code> (to measure and adjust media elements on video sites).</p>
+</div>
+</body>
+</html>

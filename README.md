@@ -10,7 +10,7 @@
 [![Latest release](https://img.shields.io/github/v/release/Sid-1996/auto-loudness?color=brightgreen)](https://github.com/Sid-1996/auto-loudness/releases/latest)
 [![Chrome 111+](https://img.shields.io/badge/Chrome-111%2B-informational)](https://www.google.com/chrome/)
 
-[功能](#功能) · [安裝](#安裝開發者模式載入未封裝) · [常見問題](#常見問題-faq) · [隱私](#隱私) · [English](#english)
+[功能](#功能) · [安裝](#安裝開發者模式載入未封裝) · [常見問題](#常見問題-faq) · [隱私](#隱私) · [English](#english) · [官網](https://sid-1996.github.io/auto-loudness/)
 
 </div>
 
@@ -102,6 +102,7 @@ YouTube 可用。有 DRM 的串流服務（Netflix、Disney+ 等）通常會擋�
 - 學習資料、設定、影片記憶全部只存在本機的 `chrome.storage.local`。
 - 除你主動啟用的 LLM 場景分類（送到你自己設定的本機 Ollama 或端點）之外，不連任何網路。
 - 權限只有 `storage` 與 `<all_urls>`（後者是為了在所有影音網站上量測與接管媒體元素）。
+- 完整 [隱私權政策](https://sid-1996.github.io/auto-loudness/privacy.html)。
 
 ## 檔案結構
 
