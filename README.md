@@ -78,3 +78,7 @@ node --check content.js      # 語法檢查
 - 在任一分頁 Console 執行 `__ALD()`：顯示 AudioContext 狀態與每個媒體元素的階段、增益、是否卡住。
 
 更多細節、已知限制與開發注意事項見 [`AGENTS.md`](AGENTS.md)；問題根因報告見 [`docs/`](docs/)。
+
+## 授權
+
+[MIT License](LICENSE) © 2026 Sid
