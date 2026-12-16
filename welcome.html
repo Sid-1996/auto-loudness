@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>歡迎使用 Auto Loudness</title>
+<link rel="stylesheet" href="ui.css">
+<style>
+  .page { max-width: 720px; }
+  .hero { display: flex; gap: var(--s-4); align-items: center; margin-bottom: var(--s-4); }
+  .hero img { border-radius: var(--r-lg); box-shadow: var(--shadow-1); }
+  h1 { font-size: var(--f-2xl); letter-spacing: -.02em; }
+  .sub { margin: 4px 0 0; color: var(--muted); font-size: var(--f-md); }
+
+  /* 總進度 */
+  .progress-card { margin-bottom: var(--s-4); }
+  .progress-card .bar { margin-top: var(--s-2); }
+  .progress-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-3); }
+  .progress-head .ph-title { font-weight: var(--fw-bold); font-size: var(--f-md); }
+  .progress-head .ph-count { font-size: var(--f-lg); font-weight: var(--fw-bold); color: var(--accent); font-variant-numeric: tabular-nums; }
+  .progress-next { margin-top: 6px; font-size: var(--f-sm); color: var(--muted); }
+  .progress-next b { color: var(--fg); }
+
+  /* 三大好處 */
+  .why { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-3); margin-bottom: var(--s-5); }
+  .why .card { padding: var(--s-3) var(--s-4); }
+  .why b { display: block; font-size: var(--f-md); margin-bottom: 2px; }
+  .why p { margin: 0; color: var(--muted); font-size: var(--f-sm); }
+
+  /* 步驟時間軸 */
+  .steps { list-style: none; margin: 0; padding: 0; }
+  .step { display: grid; grid-template-columns: 34px 1fr; gap: var(--s-3); }
+  .step + .step { margin-top: var(--s-3); }
+  .step-mark { position: relative; display: flex; justify-content: center; }
+  .step-mark::before { content: ""; position: absolute; top: 32px; bottom: -20px; width: 2px; background: var(--line); border-radius: 2px; }
+  .step:last-child .step-mark::before { display: none; }
+  .step-num {
+    width: 30px; height: 30px; border-radius: 50%; flex: none;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--surface-2); border: 2px solid var(--line); color: var(--muted);
+    font-weight: var(--fw-bold); font-size: var(--f-sm); z-index: 1; transition: background .2s, border-color .2s, color .2s;
+  }
+  .step[data-state="done"] .step-num { background: var(--ok); border-color: var(--ok); color: #fff; }
+  .step[data-state="current"] .step-num { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 0 0 4px var(--accent-soft); }
+  .step[data-state="skipped"] .step-num { background: var(--surface); border-style: dashed; color: var(--muted); }
+  .step[data-state="done"] .step-mark::before { background: var(--ok); }
+  .step[data-state="done"] + .step .step-mark::before { background: var(--ok); }
+
+  .step-card { border-color: var(--line); }
+  .step[data-state="current"] .step-card { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .step[data-state="done"] .step-card { background: color-mix(in srgb, var(--ok) 5%, var(--surface)); }
+  .step-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); margin-bottom: var(--s-2); }
+  .step-title { display: flex; align-items: center; gap: var(--s-2); font-size: var(--f-lg); font-weight: var(--fw-bold); }
+  .step-benefit { color: var(--muted); font-size: var(--f-sm); margin: 0 0 var(--s-3); }
+  .step-todo { display: flex; gap: 7px; align-items: flex-start; font-size: var(--f-sm); color: var(--fg-2);
+               background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 7px 10px; margin-top: var(--s-3); }
+  .step-todo .ico { color: var(--accent); }
+  .step[data-state="done"] .step-todo { background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
+  .step[data-state="done"] .step-todo .ico { color: var(--ok); }
+
+  details { margin-top: var(--s-3); }
+  summary { cursor: pointer; color: var(--accent); font-size: var(--f-sm); font-weight: var(--fw-med); }
+  ol, ul { margin: var(--s-2) 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  code { background: var(--surface-2); border: 1px solid var(--line); padding: 1px 6px; border-radius: var(--r-xs); font-size: var(--f-sm); font-family: ui-monospace, Consolas, monospace; }
+  .muted { color: var(--muted); font-size: var(--f-sm); }
+  .msg { min-height: 1.4em; margin-top: var(--s-2); font-size: var(--f-sm); }
+  .saved { color: var(--ok); font-size: var(--f-sm); margin-left: var(--s-2); }
+  label.opt { display: flex; gap: var(--s-2); align-items: center; margin: var(--s-2) 0; cursor: pointer; font-size: var(--f-sm); }
+  footer { color: var(--muted); font-size: var(--f-sm); text-align: center; margin-top: var(--s-6); }
+  .card:target { outline: 2px solid var(--accent); }
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="hero">
+    <img src="icons/icon128.png" width="60" height="60" alt="">
+    <div>
+      <h1>歡迎使用 Auto Loudness</h1>
+      <p class="sub">不用再一支一支手動調音量：太大聲的壓下來、太小聲的拉起來，還會慢慢記住你的習慣。</p>
+    </div>
+  </header>
+
+  <!-- 總進度：現在走到第幾步、還差什麼 -->
+  <section class="card progress-card">
+    <div class="progress-head">
+      <div class="ph-title">設定進度</div>
+      <div class="ph-count" id="progCount">0/3</div>
+    </div>
+    <div class="bar" id="progBar"><i></i></div>
+    <div class="progress-next" id="progNext">正在讀取你的設定…</div>
+  </section>
+
+  <div class="why">
+    <div class="card"><b>開頭就調好</b><p>影片一開始約 3 秒內校準完，之後整支不再動。</p></div>
+    <div class="card"><b>懂你的習慣</b><p>以你平常的聽感為基準，越用越貼合。</p></div>
+    <div class="card"><b>資料只在本機</b><p>學習紀錄存在你的瀏覽器，不上傳。</p></div>
+  </div>
+
+  <ol class="steps">
+    <!-- ① 自動啟動 -->
+    <li class="step" id="step-autoplay" data-state="todo">
+      <div class="step-mark"><span class="step-num">1</span></div>
+      <div>
+        <section class="card step-card" id="autoplay">
+          <div class="step-head">
+            <div class="step-title">讓它自動開始<span class="pill pill--idle" id="st-autoplay">檢查中…</span></div>
+          </div>
+          <p class="step-benefit">好處：打開影片就已經調好，連點都不用點。</p>
+          <p>Chrome 預設要你先點一下頁面，擴充功能才能開始處理音訊。解除後，打開影片就會自動調好，完全不必點擊。</p>
+          <p class="muted">新版 Chrome 已經移除設定頁裡的開關，現在只能用「啟動參數」。有兩種做法：</p>
+          <details open>
+            <summary>做法 A：一鍵腳本（Windows，建議）</summary>
+            <ol>
+              <li>按「下載一鍵設定腳本」，開啟下載的 <code>auto-loudness-setup.bat</code>（只會在 Chrome 的捷徑上加一個參數，不會改其他東西；Chrome 若提示檔案可能有風險，選「保留」）。</li>
+              <li><b>完全關閉 Chrome</b>（包含右下角工作列的背景程式），再用<b>捷徑</b>重新開啟。</li>
+              <li>回到這頁按「立即檢測」。</li>
+            </ol>
+          </details>
+          <details>
+            <summary>做法 B：手動修改捷徑</summary>
+            <ol>
+              <li>在 Chrome 捷徑上按右鍵 →「內容」。</li>
+              <li>在「目標」欄位最後面加一個空格，貼上 <code>--autoplay-policy=no-user-gesture-required</code>，按確定。</li>
+              <li>完全關閉 Chrome 後，用這個捷徑重新開啟，再回來按「立即檢測」。</li>
+            </ol>
+            <p class="muted">macOS：在終端機執行 <code>open -a "Google Chrome" --args --autoplay-policy=no-user-gesture-required</code></p>
+          </details>
+          <div class="btn-row">
+            <button class="btn btn--primary" id="dl-script">下載一鍵設定腳本</button>
+            <button class="btn" id="copy-arg">複製參數</button>
+            <button class="btn" id="check">我設定好了，立即檢測</button>
+            <button class="btn" id="skip">略過這項</button>
+          </div>
+          <div class="msg" id="msg-autoplay" aria-live="polite"></div>
+          <div class="step-todo"><span class="ico">●</span><span id="todo-autoplay">還差：選一個做法，然後按「立即檢測」確認。</span></div>
+          <p class="muted">只有「用這個捷徑開啟」的 Chrome 會生效；從其他程式點連結開啟 Chrome 時可能沒有這個參數。這會讓所有網站都能不經點擊自動播放有聲影音。不想放寬可以略過，之後每個新分頁點一下頁面即可。檢測時會短暫在背景開一個分頁。</p>
+        </section>
+      </div>
+    </li>
+
+    <!-- ② 釘選 -->
+    <li class="step" id="step-pin" data-state="todo">
+      <div class="step-mark"><span class="step-num">2</span></div>
+      <div>
+        <section class="card step-card" id="pin">
+          <div class="step-head">
+            <div class="step-title">釘選到工具列<span class="pill pill--idle" id="st-pin">檢查中…</span></div>
+          </div>
+          <p class="step-benefit">好處：隨時看得到現在狀態，也能一鍵回報「太大聲／太小聲」。</p>
+          <p>點網址列右邊的拼圖圖示，找到 Auto Loudness，按旁邊的圖釘。釘選後隨時可以看狀態，也能一鍵回報「這支太大聲／太小聲」。</p>
+          <div class="step-todo"><span class="ico">●</span><span id="todo-pin">還差：到工具列把 Auto Loudness 釘選起來。</span></div>
+        </section>
+      </div>
+    </li>
+
+    <!-- ③ 舒適音量 -->
+    <li class="step" id="step-target" data-state="todo">
+      <div class="step-mark"><span class="step-num">3</span></div>
+      <div>
+        <section class="card step-card" id="prefs">
+          <div class="step-head">
+            <div class="step-title">你的舒適音量<span class="pill pill--idle" id="st-target">檢查中…</span></div>
+          </div>
+          <p class="step-benefit">好處：所有影片都調成同一個你舒服的程度，不用每支重新適應。</p>
+          <p>每個人習慣的音量不一樣。做一次 1～2 分鐘的「音量測試」，找出你覺得舒服的聲音大小，之後所有影片都會調成這個程度。</p>
+          <div class="btn-row"><button class="btn btn--primary" id="go-calib">開始音量測試</button></div>
+          <label class="opt"><input type="checkbox" id="night"> 深夜（23:00–07:00）自動再小聲一點（−3 dB）</label>
+          <span class="saved" id="saved"></span>
+          <div class="step-todo"><span class="ico">●</span><span id="todo-target">還差：做一次音量測試，存下你舒服的數值。</span></div>
+          <p class="muted">不做測試也可以：預設會觀察你最初幾支影片的習慣，並從你的調整中學習。</p>
+        </section>
+      </div>
+    </li>
+
+    <!-- ④ 無痕（選填） -->
+    <li class="step" id="step-incognito" data-state="todo" data-optional="1">
+      <div class="step-mark"><span class="step-num">4</span></div>
+      <div>
+        <section class="card step-card" id="incognito">
+          <div class="step-head">
+            <div class="step-title">無痕模式也要用<span class="pill pill--idle" id="st-inc">檢查中…</span></div>
+          </div>
+          <p class="step-benefit">好處：無痕視窗裡看影片也有一樣的音量。</p>
+          <p>Chrome 預設不讓擴充功能在無痕視窗執行。需要的話，到擴充功能詳細頁打開「允許在無痕模式下執行」。</p>
+          <div class="btn-row"><button class="btn" id="go-ext">開啟擴充功能詳細頁</button></div>
+          <div class="step-todo"><span class="ico">●</span><span id="todo-inc">選填：用無痕視窗看影片才需要。</span></div>
+        </section>
+      </div>
+    </li>
+
+    <!-- ⑤ 進階（選填） -->
+    <li class="step" id="step-advanced" data-state="todo" data-optional="1">
+      <div class="step-mark"><span class="step-num">5</span></div>
+      <div>
+        <section class="card step-card" id="advanced">
+          <div class="step-head">
+            <div class="step-title">讓場景辨識更準</div>
+          </div>
+          <p class="step-benefit">好處：影片類型判斷更準，目標響度更貼近你平常的聽感。</p>
+          <p>可以接本機 Ollama 或 OpenAI 相容服務，讓它更懂影片類型（只會送出網站、標題、頻道）。不設定也完全能用。</p>
+          <div class="btn-row"><button class="btn" id="go-opts">開啟進階設定</button></div>
+          <div class="step-todo"><span class="ico">●</span><span>選填：想更準再設，之後隨時可以改。</span></div>
+        </section>
+      </div>
+    </li>
+  </ol>
+
+  <footer>設定完成後直接去看影片就好，不需要再回來。隨時可以從彈窗的「設定指引」重新打開這一頁。</footer>
+</main>
+<script src="ui.js"></script>
+<script src="welcome.js"></script>
+</body>
+</html>

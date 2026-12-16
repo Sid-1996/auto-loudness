@@ -1,0 +1,275 @@
+// Auto Loudness v3.1 — 純邏輯核心（不含任何瀏覽器 API）
+// 這份檔案同時被兩個地方使用：
+//   1) 內容腳本：依 manifest.json 的順序先載入 core.js，再載入 content.js（取用 globalThis.ALCore）
+//   2) Node 測試：require('../core.js')（tests/core.test.js）
+// 目的是讓「響度計算 / 學習權重 / 目標響度推算」有一份可驗證的實作，而不是埋在 IIFE 裡。
+// 零外部相依、沒有建置步驟。
+(function (root, factory) {
+  const api = factory();
+  const isNode = typeof module === 'object' && module.exports && typeof window === 'undefined';
+  if (isNode) module.exports = api;   // Node（測試）
+  else root.ALCore = api;             // 瀏覽器（內容腳本／service worker）
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  /* ───────────── 數學工具 ───────────── */
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  const ramp = (x, a, b) => clamp((x - a) / (b - a), 0, 1);
+  const db2lin = d => Math.pow(10, d / 20);
+  const lin2db = x => 20 * Math.log10(Math.max(x, 1e-9));
+  const msToLufs = ms => -0.691 + 10 * Math.log10(Math.max(ms, 1e-12));
+  const ABS_GATE_MS = Math.pow(10, (-70 + 0.691) / 10); // BS.1770 絕對門檻 -70 LUFS
+  const meanOf = a => { let s = 0; for (const x of a) s += x; return a.length ? s / a.length : 0; };
+  const median = a => {
+    const s = [...a].sort((x, y) => x - y), n = s.length;
+    if (!n) return 0;
+    return n % 2 ? s[n >> 1] : (s[n / 2 - 1] + s[n / 2]) / 2;
+  };
+
+  /* ───────────── 響度量測（BS.1770 風格） ───────────── */
+  // 先去掉 -70 LUFS 以下，再去掉低於平均 10 dB 的區塊（排除停頓）
+  function gatedLufs(blocks) {
+    const a = blocks.filter(m => m > ABS_GATE_MS);
+    if (!a.length) return null;
+    const m1 = meanOf(a);
+    const b = a.filter(m => m > m1 * 0.1);
+    return msToLufs(meanOf(b.length ? b : a));
+  }
+
+  // 整支影片的被動量測：140 格直方圖（0.5 dB/格），至少 30 秒才算數
+  function histLufs(hist, histN) {
+    if (!hist || histN < 300) return null;
+    const msOf = i => Math.pow(10, ((-70 + (i + 0.5) * 0.5) + 0.691) / 10);
+    let sum = 0;
+    for (let i = 0; i < 140; i++) sum += hist[i] * msOf(i);
+    const gate = (sum / histN) * 0.1; // 相對門檻 -10 dB
+    let s2 = 0, n2 = 0;
+    for (let i = 0; i < 140; i++) if (msOf(i) > gate) { s2 += hist[i] * msOf(i); n2 += hist[i]; }
+    return n2 ? msToLufs(s2 / n2) : null;
+  }
+
+  /* ───────────── 場景定義 ─────────────
+     o: 預設目標響度(LUFS)  tauDown/tauUp: 降/升增益的時間常數(秒)
+     boost/cut: 最大增益/衰減(dB)  knee: 軟限幅起點(線性振幅) */
+  const SCENES = {
+    speech: { o: -16, tauDown: 0.6, tauUp: 3.0, boost: 12, cut: 15, knee: 0.5 },
+    action: { o: -18, tauDown: 0.25, tauUp: 2.5, boost: 9, cut: 18, knee: 0.35 },
+    music:  { o: -15, tauDown: 3.0, tauUp: 8.0, boost: 6, cut: 10, knee: 0.7 },
+    short:  { o: -16, tauDown: 0.4, tauUp: 2.0, boost: 12, cut: 15, knee: 0.5 }
+  };
+  const SCENE_KEYS = Object.keys(SCENES);
+  // 場景相對於「基準」的聽感修正（遊戲/動作瞬間感強，音樂較有包覆感）
+  const REL = { speech: 0, action: -2, music: 1, short: 0 };
+  const DEFAULT_BASE = -16;
+
+  /* ───────────── 目標響度 ───────────── */
+  const baseFor = (model, host) => (model?.base?.[host]?.v ?? DEFAULT_BASE);
+
+  // 各層學到的偏移（把同一次調整分攤到 5 個層級）
+  function offsetsFor(model, { scene, host, period }) {
+    const m = model || {};
+    const g = m.g || 0;
+    const s = m.s?.[scene] || 0;
+    const p = m.p?.[period] || 0;
+    const h = m.h?.[host] || 0;
+    const hs = m.hs?.[`${host}|${scene}`] || 0;
+    return { g, s, p, h, hs, total: g + s + p + h + hs };
+  }
+
+  // 目標響度 = 這個網站的基準（依你的習慣推算）+ 場景修正 + 學到的偏移
+  // 手動模式（音量測試頁指定）時，基準與場景修正都以使用者的設定為準
+  function resolveTarget({ model = {}, settings = {}, scene, host, period }) {
+    const t = settings.target || {};
+    const manual = t.mode === 'manual' && Number.isFinite(t.base);
+    const base = manual ? t.base : baseFor(model, host);
+    const rel = manual ? (t.rel?.[scene] ?? REL[scene]) : (REL[scene] ?? 0);
+    const offsets = settings.learn === false
+      ? { g: 0, s: 0, p: 0, h: 0, hs: 0, total: 0 }
+      : offsetsFor(model, { scene, host, period });
+    const value = clamp(base + rel + offsets.total, -30, -8);
+    return { value, manual, base, rel, offsets };
+  }
+
+  // 目標增益：內容響度 C 要被搬到目標響度 O，並扣掉「使用者網站音量」的影響
+  // vTerm = 20·log10(已認可的網站音量)，輸出因此是 O + 20·log10(v/vC)（音量鍵是相對調整）
+  function targetGain(O, C, S, vTerm) {
+    return clamp(O - C, -S.cut, S.boost) - vTerm;
+  }
+
+  /* ───────────── 學習 ───────────── */
+  const LEARN_W = { g: 0.30, s: 0.15, p: 0.10, h: 0.20, hs: 0.25 }; // 一次調整分攤給 5 個層級
+  const LEARN_CLAMP = 10;   // 每層 ±10 dB
+  const LEARN_MAX = 12;     // 單次最多 ±12 dB
+  const LEARN_BIG = 8;      // 超過 8 dB：多半是臨時狀況
+  const LEARN_HUGE = 10;    // 單次就拉開 10 dB 以上：更可能是隨手拖到極端的 outliers
+
+  // 單次調整的正規化（邊界處理）
+  function normalizeDelta(deltaDb) {
+    const raw = Number(deltaDb) || 0;
+    const clipped = Math.abs(raw) > LEARN_MAX;
+    let d = clamp(raw, -LEARN_MAX, LEARN_MAX);
+    const big = Math.abs(d) > LEARN_BIG;
+    const huge = Math.abs(d) > LEARN_HUGE;
+    if (huge) d *= 0.5;                             // 一次就拉開 10 dB 以上：只學一半的一半
+    else if (big) d *= 0.6;                         // 超過 8 dB：只學六成
+    return { d, raw, clipped, big, huge };
+  }
+
+  // 同方向連續調整：加速收斂（第 2、3、4 次連續調整多學一點）
+  const streakFactor = streak => [1, 1, 1.25, 1.5][Math.min(Math.max(streak | 0, 0), 3)];
+
+  // 一次調整同時分攤給 5 個層級：同情境立刻全額生效，其他情境也會部分受益
+  function applyLearn(m, { scene, host, period, deltaDb, streak = 0 }) {
+    const norm = normalizeDelta(deltaDb);
+    if (!norm.d) return { d: 0, factor: streakFactor(streak), big: norm.big, huge: norm.huge, clipped: norm.clipped };
+    const factor = streakFactor(streak);
+    const d = clamp(norm.d * factor, -LEARN_MAX, LEARN_MAX);
+    m.g = clamp((m.g || 0) + d * LEARN_W.g, -LEARN_CLAMP, LEARN_CLAMP);
+    m.s = m.s || {}; m.s[scene] = clamp((m.s[scene] || 0) + d * LEARN_W.s, -LEARN_CLAMP, LEARN_CLAMP);
+    m.p = m.p || {}; m.p[period] = clamp((m.p[period] || 0) + d * LEARN_W.p, -LEARN_CLAMP, LEARN_CLAMP);
+    m.h = m.h || {}; m.h[host] = clamp((m.h[host] || 0) + d * LEARN_W.h, -LEARN_CLAMP, LEARN_CLAMP);
+    m.hs = m.hs || {};
+    const key = `${host}|${scene}`;
+    m.hs[key] = clamp((m.hs[key] || 0) + d * LEARN_W.hs, -LEARN_CLAMP, LEARN_CLAMP);
+    m.n = (m.n || 0) + 1;
+    m.base = m.base || {};
+    m.base[host] = m.base[host] || { xs: [], v: null, frozen: false };
+    m.base[host].frozen = true; // 你開始手動調整後，習慣基準不再更新
+    return { d, factor, big: norm.big, huge: norm.huge, clipped: norm.clipped };
+  }
+
+  // 片頭偏差：這支影片的整體響度 − 鎖定時的估計（EMA，下次校準先修正）
+  function biasUpdate(prev, sample) {
+    return clamp(prev == null ? sample * 0.5 : prev * 0.7 + sample * 0.3, -8, 8);
+  }
+
+  /* ───────────── 場景辨識（多訊號） ───────────── */
+  const RX = {
+    music: /\b(mv|m\/v|official (audio|video|music)|lyrics?|ost|soundtrack|playlist|lo-?fi|remix|album|live session|piano|acoustic|feat\.?)\b|歌詞|歌词|歌曲|音樂|音乐|純音樂|纯音乐|演唱會|演唱会|翻唱|專輯|专辑|舞蹈|宅舞|鋼琴|钢琴|混剪/i,
+    action: /\b(gameplay|gaming|fps|valorant|apex|cs2|csgo|fortnite|minecraft|speedrun|esports|highlights?|trailer|walkthrough|let'?s play)\b|實況|实况|遊戲|游戏|電競|电竞|精華|精华|攻略|預告|预告|電影|电影|鬼畜|高燃/i,
+    speech: /\b(podcast|lecture|tutorial|course|interview|news|talk|explained|review|vlog|audiobook|ted)\b|教學|教学|教程|課程|课程|講座|讲座|訪談|访谈|新聞|新闻|播客|開箱|开箱|評測|评测|說書|说书|有聲書|有声书|科普|知識|知识/i
+  };
+  const HOST = {
+    music: /music\.youtube|spotify|soundcloud|bandcamp|kkbox|music\.apple|deezer|tidal|music\.163|y\.qq|music\.bilibili/,
+    action: /twitch\.tv|kick\.com|live\.bilibili/,
+    speech: /coursera|udemy|khanacademy|ted\.com|podcasts?\./,
+    short: /tiktok|douyin|kuaishou/
+  };
+  // 路徑規則：SPA 站台靠網址就能判斷不少事（B站 /video、B站番劇、課程頁…）
+  const PATH_RULES = [
+    { re: /\/bangumi\//, scene: 'action', w: 0.8, why: '番劇' },
+    { re: /\/cheese\//, scene: 'speech', w: 1.0, why: '課程' },
+    { re: /\/festival\//, scene: 'action', w: 0.6, why: '活動頁' },
+    { re: /\/list\/watchlater/, scene: null, w: 0, why: '' }
+  ];
+
+  const argmax = sc => {
+    let b = 'speech', v = -Infinity;
+    for (const k of SCENE_KEYS) if ((sc[k] ?? -Infinity) > v) { v = sc[k]; b = k; }
+    return b;
+  };
+
+  // 多訊號評分：網址 / DOM 文字 / 時長 / 音訊特徵 /（選用）LLM
+  // 回傳 { scores, signals }，signals 供介面顯示「為什麼判成這個場景」
+  function sceneScores({ meta = {}, features = null, forced = null, llm = null, duration = 0 } = {}) {
+    const host = meta.host || '';
+    const path = meta.path || '';
+    const text = `${meta.title || ''} ${meta.channel || ''} ${meta.keywords || ''} ${meta.desc || ''}`;
+    const s = { speech: 0.2, music: 0, action: 0, short: 0 };
+    const signals = [];
+    for (const k of ['music', 'action', 'speech']) {
+      if (RX[k].test(text)) { s[k] += 1.2; signals.push(`${k}:文字`); }
+      if (HOST[k].test(host)) { s[k] += 0.8; signals.push(`${k}:網域`); }
+    }
+    // 短影音：主機、路徑、時長三種訊號（多個訊號同意時再加強）
+    const shortHits =
+      (HOST.short.test(host) ? 1 : 0) +
+      (/\/(shorts|reels?)(\/|$)/.test(path) ? 1 : 0) +
+      (duration > 0 && duration < 75 ? 1 : 0);
+    if (shortHits) { s.short += 1.6 + 0.4 * shortHits; signals.push(`short:訊號×${shortHits}`); }
+    for (const r of PATH_RULES) {
+      if (r.scene && r.re.test(path)) { s[r.scene] += r.w; signals.push(`${r.scene}:${r.why}`); }
+    }
+    if (duration >= 3600) { s.speech += 0.3; signals.push('speech:長片'); }
+    if (features) {
+      s.speech += 1.6 * ramp(features.voice, 0.35, 0.65) + 1.0 * ramp(features.dip, 0.05, 0.25);
+      s.music  += 1.4 * ramp(features.low, 0.25, 0.55) + 0.8 * (1 - ramp(features.dip, 0.02, 0.1)) + 0.6 * (1 - ramp(features.sd, 2, 6));
+      s.action += 1.4 * ramp(features.sd, 4, 10) + 0.5 * ramp(features.low, 0.2, 0.5);
+      signals.push('音訊特徵');
+    }
+    if (llm && SCENES[llm]) { s[llm] += 1.8; signals.push(`${llm}:LLM`); }
+    if (forced && SCENES[forced]) { s[forced] += 100; signals.push(`${forced}:使用者固定`); }
+    return { scores: s, signals };
+  }
+
+  /* ───────────── 片頭偏差的可信度 ─────────────
+     樣本數越多越可信；偏差值本身很大時要打折（可能是誤判而不是穩定偏移） */
+  const BIAS_CONF_SAMPLES = 6; // 累積 6 支影片以上就算可靠
+  function biasConfidence(n, bias) {
+    const s = clamp((Number(n) || 0) / BIAS_CONF_SAMPLES, 0, 1);
+    const mag = clamp(Math.abs(Number(bias) || 0) / 8, 0, 1);
+    return clamp(s * (1 - 0.5 * mag), 0, 1);
+  }
+
+  /* ───────────── 場景切換的原因（給介面說明用） ───────────── */
+  const SWITCH_REASON_TEXT = {
+    stable: '沒有變化',
+    weak: '新訊號不夠明確，維持原本的場景',
+    confirm: '連續兩次評估都勝出',
+    cooldown: '剛切換過，先維持現況',
+    switch: '訊號明確勝出',
+    forced: '你在彈窗固定了場景',
+    llm: 'LLM 的判斷'
+  };
+  const switchReasonText = reason => SWITCH_REASON_TEXT[reason] || '';
+
+  /* ───────────── 場景切換的防抖動 ─────────────
+     st: { scene, pending, wins, lastSwitchAt, now }
+     規則：①要贏過目前場景一定幅度 ②連續兩次評估都贏 ③兩次切換至少隔一段時間
+     → 同一支影片不會反覆換場景 */
+  const SWITCH_MARGIN = 0.8;     // 一般切換門檻
+  const SWITCH_MARGIN_FRESH = 1.2; // 剛切換過（30 秒內）需要更明確的證據
+  const SWITCH_GAP = 15000;      // 兩次切換至少隔 15 秒
+  const SWITCH_FRESH = 30000;    // 切換後 30 秒內視為「剛換過」
+  const SWITCH_CONFIRM = 2;      // 連續幾次評估都贏才換
+
+  function pickScene(scores, st = {}) {
+    const scene = st.scene || 'speech';
+    const now = st.now || 0;
+    const lastSwitchAt = st.lastSwitchAt == null ? -Infinity : st.lastSwitchAt;
+    const best = argmax(scores);
+    if (best === scene) return { scene, changed: false, pending: null, wins: 0, reason: 'stable' };
+    const margin = (scores[best] ?? 0) - (scores[scene] ?? 0);
+    const since = now - lastSwitchAt;
+    const minMargin = since < SWITCH_FRESH ? SWITCH_MARGIN_FRESH : SWITCH_MARGIN;
+    if (margin < minMargin) return { scene, changed: false, pending: null, wins: 0, reason: 'weak' };
+    if (since < SWITCH_GAP) return { scene, changed: false, pending: best, wins: st.wins || 0, reason: 'cooldown' };
+    const wins = st.pending === best ? (st.wins || 0) + 1 : 1;
+    if (!st.force && wins < SWITCH_CONFIRM) return { scene, changed: false, pending: best, wins, reason: 'confirm' };
+    return { scene: best, changed: true, pending: null, wins: 0, reason: 'switch' };
+  }
+
+  /* ───────────── 增益漸變 ───────────── */
+  // 以時間常數往目標逼近：g += (target-g)·(1-e^(-dt/τ))
+  function rampStep(current, target, dt, tau) {
+    if (!(dt > 0) || !(tau > 0)) return current;
+    return current + (target - current) * (1 - Math.exp(-dt / tau));
+  }
+  // 場景自帶的時間常數：降增益快（怕太吵）、升增益慢（怕突然變大聲）
+  const gainTau = (scene, delta) => {
+    const S = SCENES[scene] || SCENES.speech;
+    return delta < 0 ? S.tauDown : S.tauUp;
+  };
+
+  return {
+    clamp, ramp, db2lin, lin2db, msToLufs, meanOf, median, ABS_GATE_MS,
+    gatedLufs, histLufs,
+    SCENES, SCENE_KEYS, REL, DEFAULT_BASE, baseFor, offsetsFor, resolveTarget, targetGain,
+    LEARN_W, LEARN_CLAMP, LEARN_MAX, LEARN_BIG, LEARN_HUGE,
+    normalizeDelta, streakFactor, applyLearn, biasUpdate,
+    RX, HOST, PATH_RULES, argmax, sceneScores,
+    SWITCH_MARGIN, SWITCH_MARGIN_FRESH, SWITCH_GAP, SWITCH_FRESH, SWITCH_CONFIRM, pickScene,
+    rampStep, gainTau,
+    BIAS_CONF_SAMPLES, biasConfidence, SWITCH_REASON_TEXT, switchReasonText
+  };
+});

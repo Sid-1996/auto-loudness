@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Auto Loudness</title>
+<link rel="stylesheet" href="ui.css">
+<style>
+  /* ── 彈窗專屬版面（設計系統來自 ui.css）── */
+  body { width: 340px; padding: var(--s-3); font-size: var(--f-md); line-height: 1.5; }
+
+  .popup-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); padding: 2px 4px var(--s-3); }
+  .brand { display: flex; align-items: center; gap: var(--s-2); font-weight: var(--fw-bold); font-size: var(--f-md); }
+  .brand img { border-radius: 7px; display: block; }
+  .host { color: var(--muted); font-size: var(--f-sm); max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .card { padding: var(--s-3) var(--s-4); margin-bottom: var(--s-3); }
+
+  /* 狀態列 */
+  .status-line { display: flex; align-items: center; gap: var(--s-2); }
+  .status-line .state { font-weight: var(--fw-bold); font-size: var(--f-md); }
+  .status-line .pill { margin-left: auto; }
+
+  .hint { color: var(--muted); font-size: var(--f-sm); margin-top: 5px; }
+
+  /* 讀數格 */
+  .readout { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2) var(--s-3); margin-top: var(--s-3); }
+  .readout .k { font-size: var(--f-xs); color: var(--muted); }
+  .readout .v { font-size: var(--f-lg); font-weight: var(--fw-bold); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+  .readout .v small { font-size: var(--f-xs); font-weight: var(--fw-normal); color: var(--muted); margin-left: 4px; }
+  .readout .k2 { font-size: var(--f-xs); color: var(--muted); margin-top: 1px; }
+  .conf { margin-top: var(--s-3); }
+  .cal { margin-top: var(--s-3); }
+
+  /* 響度刻度尺 */
+  .ruler { margin-top: var(--s-3); }
+  .ruler__now { z-index: 2; }
+
+  /* 增益條 */
+  .gain { margin-top: var(--s-3); }
+  .gain-head { display: flex; justify-content: space-between; align-items: baseline; font-size: var(--f-xs); color: var(--muted); margin-bottom: 4px; }
+  .gain-head b { font-size: var(--f-sm); color: var(--fg); font-variant-numeric: tabular-nums; }
+
+  /* 大按鈕：這支太大聲／太小聲 */
+  .nudge { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2); margin-bottom: var(--s-3); }
+  .nudge button {
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
+    padding: 12px 6px 10px; border-radius: var(--r-md); cursor: pointer;
+    font: inherit; border: 1px solid; transition: transform .06s, filter .15s;
+  }
+  .nudge button:active { transform: translateY(1px); }
+  .nudge button:disabled { opacity: .45; cursor: default; }
+  .nudge .n-title { font-size: var(--f-md); font-weight: var(--fw-bold); }
+  .nudge .n-sub { font-size: var(--f-xs); opacity: .85; }
+  .nudge .n-ico { font-size: 17px; line-height: 1; }
+  #down { background: var(--hot-soft); border-color: color-mix(in srgb, var(--hot) 45%, transparent); color: var(--hot); }
+  #up   { background: var(--cold-soft); border-color: color-mix(in srgb, var(--cold) 45%, transparent); color: var(--cold); }
+  #down:hover:not(:disabled) { filter: brightness(1.04); }
+  #up:hover:not(:disabled) { filter: brightness(1.04); }
+
+  /* 分層：主要 → 網站開關 → 次要控制（摺疊） */
+  .tier-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+  .tier-row .t-label { font-weight: var(--fw-bold); font-size: var(--f-md); }
+  .tier-row .t-desc { color: var(--muted); font-size: var(--f-xs); margin-top: 1px; }
+
+  details.more { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); margin-bottom: var(--s-3); }
+  details.more > summary {
+    cursor: pointer; padding: 9px var(--s-4); font-size: var(--f-sm); font-weight: var(--fw-med); color: var(--fg-2);
+    list-style: none; display: flex; align-items: center; gap: var(--s-2);
+  }
+  details.more > summary::-webkit-details-marker { display: none; }
+  details.more > summary::before { content: "▸"; color: var(--muted); transition: transform .15s; display: inline-block; }
+  details.more[open] > summary::before { transform: rotate(90deg); }
+  details.more > summary .sum-note { margin-left: auto; color: var(--muted); font-weight: var(--fw-normal); font-size: var(--f-xs); }
+  .more-body { padding: 0 var(--s-4) var(--s-4); border-top: 1px solid var(--line); padding-top: var(--s-3); }
+  .more-block + .more-block { margin-top: var(--s-3); padding-top: var(--s-3); border-top: 1px dashed var(--line); }
+  .more-block .head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); margin-bottom: 6px; }
+  .more-block .head label { font-weight: var(--fw-med); font-size: var(--f-sm); }
+
+  /* 學習進度 */
+  .learn-row { display: flex; align-items: center; justify-content: space-between; font-size: var(--f-xs); color: var(--muted); margin: 10px 0 4px; }
+  .learn-row b { color: var(--fg); font-variant-numeric: tabular-nums; }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: var(--s-3); }
+
+  /* 偏移來源小條 */
+  .src { display: grid; grid-template-columns: 62px 1fr 44px; align-items: center; gap: var(--s-2); margin-top: 5px; font-size: var(--f-xs); color: var(--muted); }
+  .src .s-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .src .s-val { text-align: right; font-variant-numeric: tabular-nums; color: var(--fg-2); }
+  .src-bar { position: relative; height: 12px; }
+  .src-bar .t { position: absolute; top: 4px; bottom: 4px; width: 1px; background: var(--line-2); left: 50%; }
+  .src-bar .f { position: absolute; top: 3px; height: 6px; border-radius: var(--r-pill); }
+  .src-bar .f--hot { background: var(--hot); } .src-bar .f--cold { background: var(--cold); }
+
+  .foot { display: flex; align-items: center; gap: 2px; padding: 0 4px var(--s-2); }
+  .foot .spacer { flex: 1; }
+  .link { background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--f-sm); cursor: pointer; padding: 3px 4px; border-radius: var(--r-xs); }
+  .link:hover { background: var(--accent-soft); }
+  .link.danger { color: var(--hot); }
+
+  .cta-fix { margin-top: var(--s-3); }
+  .disabled-area { opacity: .45; pointer-events: none; }
+  .muted-note { color: var(--muted); font-size: var(--f-xs); margin-top: var(--s-2); }
+</style>
+</head>
+<body>
+  <header class="popup-head">
+    <div class="brand"><img src="icons/icon32.png" width="20" height="20" alt="">Auto Loudness</div>
+    <div class="host" id="host"></div>
+  </header>
+
+  <!-- ① 現在狀態（含響度視覺化） -->
+  <section class="card" aria-live="polite">
+    <div class="status-line">
+      <span class="dot" id="dot"></span>
+      <span class="state" id="state">讀取中…</span>
+      <span class="pill pill--idle" id="statePill">–</span>
+    </div>
+    <div class="hint" id="hint"></div>
+
+    <div class="cta-fix" id="fixAuto" hidden>
+      <button class="btn btn--primary" id="fixAutoBtn">30 秒完成設定，之後全自動 →</button>
+    </div>
+
+    <div id="live" hidden>
+      <!-- 校準進度（content.js 的 calProgress）-->
+      <div class="cal" id="calBox" hidden>
+        <div class="bar-label"><span>校準中：量測原片響度</span><b id="calText">0%</b></div>
+        <div class="bar" id="calBar"><i></i></div>
+      </div>
+
+      <!-- 響度刻度尺：目標 vs 原片 -->
+      <div class="ruler" id="ruler">
+        <div class="ruler__track">
+          <div class="ruler__band"></div>
+          <div class="ruler__diff"></div>
+          <div class="ruler__target"></div>
+          <div class="ruler__now"></div>
+        </div>
+        <div class="ruler__scale"><span>−40 LUFS</span><span>−20</span><span>−6</span></div>
+        <div class="ruler__legend">
+          <span><i style="background:var(--accent)"></i>目標響度</span>
+          <span><i style="background:var(--fg)"></i>原片響度</span>
+          <span><i style="background:color-mix(in srgb,var(--ok) 40%,transparent)"></i>舒適區</span>
+        </div>
+      </div>
+
+      <div class="readout">
+        <div><div class="k">辨識場景</div><div class="v" id="scene">–</div><div class="k2" id="sceneSrc">自動辨識</div></div>
+        <div><div class="k">目標響度</div><div class="v" id="target">–<small>LUFS</small></div></div>
+        <div><div class="k">原片響度</div><div class="v" id="lufs">–<small>LUFS</small></div></div>
+        <div><div class="k">實際套用增益</div><div class="v" id="gainVal">–<small>dB</small></div></div>
+      </div>
+
+      <!-- 場景辨識把握度與依據 -->
+      <div class="conf">
+        <div class="bar-label"><span>場景辨識把握度</span><b id="confText">–</b></div>
+        <div class="bar" id="confBar"><i></i></div>
+        <div class="hint" id="signals"></div>
+      </div>
+
+      <!-- 增益條：以 0 為中心 -->
+      <div class="gain" id="gain">
+        <div class="gain-head"><span>輸出增益</span><b id="gainText">–</b></div>
+        <div class="gain__track"><div class="gain__fill"></div><div class="gain__zero"></div></div>
+        <div class="gain__scale"><span>−20 dB 壓小</span><span>0</span><span>拉大 +12 dB</span></div>
+      </div>
+      <div class="hint" id="corrText"></div>
+
+      <div class="hint" id="baseLine"></div>
+    </div>
+  </section>
+
+  <!-- ② 最大的兩個動作：太大聲／太小聲 -->
+  <div class="nudge">
+    <button id="down">
+      <span class="n-ico">🔉</span>
+      <span class="n-title">這支太大聲</span>
+      <span class="n-sub">壓低 2 dB</span>
+    </button>
+    <button id="up">
+      <span class="n-ico">🔊</span>
+      <span class="n-title">這支太小聲</span>
+      <span class="n-sub">拉高 2 dB</span>
+    </button>
+  </div>
+
+  <!-- ③ 層級二：網站開關 -->
+  <section class="card tier-primary">
+    <div class="tier-row">
+      <div>
+        <div class="t-label">在此網站啟用</div>
+        <div class="t-desc">關閉後這個網站的音量完全不動</div>
+      </div>
+      <span class="switch"><input type="checkbox" id="enable" checked><span></span></span>
+    </div>
+  </section>
+
+  <!-- ④ 層級三：次要控制（場景固定・護欄・重設） -->
+  <details class="more" id="more">
+    <summary>更多控制<span class="sum-note" id="moreNote">場景：自動　護欄：開</span></summary>
+    <div class="more-body">
+      <div class="more-block">
+        <div class="head">
+          <div>
+            <label>場景固定</label>
+            <div class="hint" style="margin-top:0">辨識不準時可固定；自動模式會隨內容切換</div>
+          </div>
+          <span class="hint" id="sceneHint">自動辨識</span>
+        </div>
+        <div class="seg" role="group" aria-label="場景">
+          <button data-scene="auto">自動</button>
+          <button data-scene="speech">人聲</button>
+          <button data-scene="music">音樂</button>
+          <button data-scene="action">遊戲</button>
+          <button data-scene="short">短片</button>
+        </div>
+      </div>
+
+      <div class="more-block">
+        <div class="head">
+          <div>
+            <label>異常大聲護欄</label>
+            <div class="hint" style="margin-top:0">只有整段突然變得異常大聲時才往下壓一次</div>
+          </div>
+          <span class="switch"><input type="checkbox" id="guard" checked><span></span></span>
+        </div>
+        <div class="hint" id="guardNote"></div>
+      </div>
+
+      <div class="more-block">
+        <div class="head">
+          <div>
+            <label>重設</label>
+            <div class="hint" style="margin-top:0">清掉這個網站學到的偏好（不影響其他網站）</div>
+          </div>
+          <button class="btn btn--danger" id="reset">重設</button>
+        </div>
+      </div>
+    </div>
+  </details>
+
+  <!-- ⑤ 學習觀察進度 -->
+  <section class="card">
+    <div class="card__head" style="margin-bottom:6px">
+      <div class="card__title" style="font-size:var(--f-md)">學習觀察進度</div>
+      <span class="pill pill--idle" id="learnPill">–</span>
+    </div>
+
+    <div class="learn-row"><span>習慣基準觀察（需要 3 支影片）</span><b id="baseProgText">0/3</b></div>
+    <div class="bar bar--ok" id="baseBar"><i></i></div>
+    <div class="muted-note" id="baseNote"></div>
+
+    <div class="learn-row"><span>目前套用的偏移來源</span><b id="offTotal">0.0 dB</b></div>
+    <div id="srcList"></div>
+
+    <div class="chips" id="learnChips"></div>
+    <div class="muted-note" id="learnNote"></div>
+  </section>
+
+  <div class="foot">
+    <button class="link" id="calib">音量測試</button>
+    <button class="link" id="guide">設定指引</button>
+    <button class="link" id="opts">進階設定</button>
+    <span class="spacer"></span>
+  </div>
+
+  <script src="ui.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

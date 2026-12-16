@@ -1,0 +1,348 @@
+#!/usr/bin/env node
+/* Auto Loudness v3.1 — 純邏輯測試腳本（零外部相依，用 Node 內建 assert）
+   執行：node tests/core.test.js
+   覆蓋三塊核心：
+     一、響度計算（gatedLufs / histLufs / 增益公式）
+     二、學習權重與限幅（normalizeDelta / applyLearn / streakFactor）
+     三、目標響度推算（resolveTarget）
+   另外附帶：場景多訊號判斷與防抖動、增益漸變數學 */
+'use strict';
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const Core = require(path.join(__dirname, '..', 'core.js'));
+
+const {
+  db2lin, lin2db, msToLufs, gatedLufs, histLufs, SCENES,
+  normalizeDelta, streakFactor, applyLearn, biasUpdate, offsetsFor, resolveTarget,
+  targetGain, sceneScores, argmax, pickScene, rampStep, gainTau, REL, DEFAULT_BASE,
+  biasConfidence, switchReasonText
+} = Core;
+
+let pass = 0, fail = 0;
+const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
+
+function group(name) { console.log('\n' + name); }
+function test(name, fn) {
+  try { fn(); pass++; console.log('  [OK] ' + name); }
+  catch (e) { fail++; console.log('  [FAIL] ' + name + '\n      ' + (e && e.message ? e.message : e)); }
+}
+
+/* ───────────── 一、響度計算 ───────────── */
+group('一、響度計算');
+
+test('msToLufs：均方 1 對應 -0.691 LUFS', () => {
+  assert.ok(near(msToLufs(1), -0.691));
+  assert.ok(near(msToLufs(0.1), -10.691));
+  assert.ok(near(msToLufs(0), -120.691)); // 下限保護
+});
+
+test('gatedLufs：沒有任何區塊時回傳 null', () => {
+  assert.equal(gatedLufs([]), null);
+});
+
+test('gatedLufs：全部低於絕對門檻時回傳 null', () => {
+  assert.equal(gatedLufs([1e-9, 1e-9, 1e-9]), null);
+});
+
+test('gatedLufs：穩定區塊得到平均值的 LUFS', () => {
+  const r = gatedLufs([0.01, 0.01, 0.01]);
+  assert.ok(near(r, -20.691, 1e-3), 'got ' + r);
+});
+
+test('gatedLufs：相對門檻把停頓區塊排除', () => {
+  // 兩個很小的區塊加兩個大區塊，小區塊低於平均值 10 dB，應該被門檻濾掉
+  const r = gatedLufs([0.0001, 0.0001, 0.1, 0.1]);
+  assert.ok(near(r, -10.691, 1e-3), 'got ' + r);
+});
+
+test('histLufs：不到 30 秒不算數', () => {
+  const h = new Uint32Array(140);
+  h[100] = 299;
+  assert.equal(histLufs(h, 299), null);
+});
+
+test('histLufs：直方圖量得到接近真實的響度', () => {
+  const h = new Uint32Array(140);
+  h[100] = 600;                       // -20 LUFS 所在的那一格（0.5 dB 一格）
+  const r = histLufs(h, 600);
+  assert.ok(Math.abs(r - (-20)) < 0.6, 'got ' + r);
+});
+
+test('db2lin 與 lin2db 往返一致（分貝與線性平方互轉）', () => {
+  assert.ok(near(lin2db(db2lin(-6.02)), -6.02, 1e-9));
+  assert.ok(near(lin2db(db2lin(0)), 0, 1e-9));
+  assert.ok(near(lin2db(db2lin(12)), 12, 1e-9));
+});
+
+test('targetGain：把內容音量搬到目標，並扣掉網站音量', () => {
+  const S = SCENES.speech;
+  assert.ok(near(targetGain(-16, -20, S, 0), 4));        // 內容比目標安靜 4 dB
+  assert.ok(near(targetGain(-16, -20, S, -6), 10));      // 網站音量小一截，要加回最大增益
+  assert.ok(near(targetGain(-16, -40, S, 0), 12));       // 增益上限 +12
+  assert.ok(near(targetGain(-16, 0, S, 0), -15));        // 衰減下限 -15
+});
+
+/* ───────────── 二、學習權重與限幅 ───────────── */
+group('二、學習權重與限幅');
+
+test('normalizeDelta：常見的調整原樣學取', () => {
+  assert.equal(normalizeDelta(2).d, 2);
+  assert.equal(normalizeDelta(-2).d, -2);
+});
+
+test('normalizeDelta：超過 8 dB 只學六成', () => {
+  const r = normalizeDelta(9);
+  assert.ok(r.big);
+  assert.ok(near(r.d, 5.4));
+});
+
+test('normalizeDelta：單次拉開 10 dB 以上只學一半的一半', () => {
+  const r = normalizeDelta(11);
+  assert.ok(r.huge);
+  assert.ok(near(r.d, 5.5));
+});
+
+test('normalizeDelta：單次調整被限在正負 12 dB', () => {
+  const r = normalizeDelta(30);
+  assert.ok(r.clipped);
+  assert.ok(Math.abs(r.d) <= 12);
+});
+
+test('normalizeDelta：沒有調整（0 dB）不學', () => {
+  assert.equal(normalizeDelta(0).d, 0);
+});
+
+test('streakFactor：同方向連續調整會加快速度', () => {
+  assert.equal(streakFactor(0), 1);
+  assert.equal(streakFactor(1), 1);
+  assert.equal(streakFactor(2), 1.25);
+  assert.equal(streakFactor(3), 1.5);
+  assert.equal(streakFactor(99), 1.5);
+});
+
+test('applyLearn：一次調整分攤到 5 個層級', () => {
+  const m = {};
+  const r = applyLearn(m, { scene: 'speech', host: 'example.com', period: 'day', deltaDb: 2 });
+  assert.ok(near(r.d, 2));
+  assert.ok(near(m.g, 0.6), 'g=' + m.g);
+  assert.ok(near(m.s.speech, 0.3), 's=' + m.s.speech);
+  assert.ok(near(m.p.day, 0.2), 'p=' + m.p.day);
+  assert.ok(near(m.h['example.com'], 0.4), 'h=' + m.h['example.com']);
+  assert.ok(near(m.hs['example.com|speech'], 0.5), 'hs=' + m.hs['example.com|speech']);
+  assert.equal(m.n, 1);
+  assert.equal(m.base['example.com'].frozen, true);
+});
+
+test('applyLearn：各層級限在正負 10 dB', () => {
+  const m = {};
+  for (let i = 0; i < 20; i++) applyLearn(m, { scene: 'music', host: 'a.com', period: 'day', deltaDb: 12 });
+  assert.ok(m.g <= 10 && m.g >= -10, 'g=' + m.g);
+  assert.ok(m.h['a.com'] <= 10, 'h=' + m.h['a.com']);
+  assert.ok(m.hs['a.com|music'] <= 10);
+  assert.equal(m.n, 20);
+});
+
+test('applyLearn：連續調整會加速收斂', () => {
+  const m = {};
+  const a = applyLearn(m, { scene: 'speech', host: 'b.com', period: 'day', deltaDb: 2, streak: 0 });
+  const b = applyLearn(m, { scene: 'speech', host: 'b.com', period: 'day', deltaDb: 2, streak: 2 });
+  assert.ok(b.d > a.d, 'streak should learn more: ' + a.d + ' vs ' + b.d);
+  assert.ok(near(b.d, 2.5));
+});
+
+test('applyLearn：反向調整也會抵達各層級的上限', () => {
+  const m = {};
+  for (let i = 0; i < 20; i++) applyLearn(m, { scene: 'speech', host: 'c.com', period: 'day', deltaDb: -12 });
+  assert.ok(m.g >= -10 && m.s.speech >= -10 && m.h['c.com'] >= -10);
+});
+
+test('applyLearn：0 dB 不加計次數', () => {
+  const m = {};
+  applyLearn(m, { scene: 'speech', host: 'd.com', period: 'day', deltaDb: 0 });
+  assert.equal(m.n, undefined);
+});
+
+test('biasUpdate：使用 EMA 並限在正負 8 dB', () => {
+  assert.ok(near(biasUpdate(null, 4), 2));            // 第一次只算一半
+  assert.ok(near(biasUpdate(2, 4), 2.6));             // 0.7 乘 2 加 0.3 乘 4
+  assert.ok(biasUpdate(0, 100) <= 8);
+  assert.ok(biasUpdate(0, -100) >= -8);
+});
+
+/* ───────────── 三、目標響度推算 ───────────── */
+group('三、目標響度推算');
+
+test('resolveTarget：自動模式使用預設基準', () => {
+  const r = resolveTarget({ model: {}, settings: {}, scene: 'speech', host: 'x.com', period: 'day' });
+  assert.equal(r.base, DEFAULT_BASE);
+  assert.ok(near(r.value, -16));
+  assert.equal(r.manual, false);
+});
+
+test('resolveTarget：有習慣基準就用觀察到的數值', () => {
+  const model = { base: { 'x.com': { v: -20, xs: [1, 2, 3] } } };
+  const r = resolveTarget({ model, settings: {}, scene: 'speech', host: 'x.com', period: 'day' });
+  assert.ok(near(r.base, -20));
+  assert.ok(near(r.value, -20));
+});
+
+test('resolveTarget：手動模式使用使用者設定的基準與場景修正', () => {
+  const settings = { target: { mode: 'manual', base: -22, rel: { music: 2 } } };
+  const m = resolveTarget({ model: { base: { 'x.com': { v: -10 } } }, settings, scene: 'music', host: 'x.com', period: 'day' });
+  assert.equal(m.manual, true);
+  assert.ok(near(m.value, -20), 'got ' + m.value);
+  const s = resolveTarget({ model: { base: { 'x.com': { v: -10 } } }, settings, scene: 'speech', host: 'x.com', period: 'day' });
+  assert.ok(near(s.value, -22), 'got ' + s.value);
+});
+
+test('resolveTarget：場景修正與學到的偏移都算入', () => {
+  const model = { g: 1, s: { speech: 2 }, p: { day: 0.5 }, h: { 'x.com': 1 }, hs: { 'x.com|speech': 0.5 } };
+  const r = resolveTarget({ model, settings: {}, scene: 'speech', host: 'x.com', period: 'day' });
+  assert.ok(near(r.offsets.total, 5), 'total=' + r.offsets.total);
+  assert.ok(near(r.value, -16 + 5));
+  assert.ok(near(REL.music, 1) && near(REL.action, -2));
+});
+
+test('resolveTarget：關閉學習時偏移全部不算', () => {
+  const model = { g: 5, s: { speech: 5 } };
+  const r = resolveTarget({ model, settings: { learn: false }, scene: 'speech', host: 'x.com', period: 'day' });
+  assert.equal(r.offsets.total, 0);
+  assert.ok(near(r.value, -16));
+});
+
+test('resolveTarget：終端限制在 -30 到 -8 LUFS', () => {
+  const low = resolveTarget({ model: {}, settings: { target: { mode: 'manual', base: -40 } }, scene: 'speech', host: 'x.com', period: 'day' });
+  assert.ok(near(low.value, -30));
+  const high = resolveTarget({ model: {}, settings: { target: { mode: 'manual', base: -3 } }, scene: 'speech', host: 'x.com', period: 'day' });
+  assert.ok(near(high.value, -8));
+});
+
+test('offsetsFor：各層的偏移分開可計算', () => {
+  const o = offsetsFor({ g: 1, s: { music: 2 }, p: { night: 3 }, h: { 'z.com': 4 }, hs: { 'z.com|music': 5 } },
+    { scene: 'music', host: 'z.com', period: 'night' });
+  assert.ok(near(o.total, 15));
+  assert.ok(near(o.hs, 5));
+});
+
+/* ───────────── 四、場景多訊號判斷與防抖動 ───────────── */
+group('四、場景多訊號判斷與防抖動');
+
+test('sceneScores：依網域判斷（音樂站台）', () => {
+  const { scores } = sceneScores({ meta: { host: 'music.youtube.com', title: 'x', channel: '', keywords: '', path: '' } });
+  assert.ok(scores.music > scores.speech);
+});
+
+test('sceneScores：依標題文字判斷（中文與簡體）', () => {
+  const { scores } = sceneScores({ meta: { host: '', title: '美好的乐团 MV 完整版', channel: '', keywords: '', path: '' } });
+  assert.ok(scores.music > scores.speech, JSON.stringify(scores));
+});
+
+test('sceneScores：依路徑與時長判斷短影音', () => {
+  const { scores } = sceneScores({ meta: { host: 'www.bilibili.com', path: '/video/BV1xx', title: '', channel: '', keywords: '' }, duration: 30 });
+  assert.ok(scores.short > scores.speech, JSON.stringify(scores));
+});
+
+test('sceneScores：使用者在彈窗固定的場景有最高權重', () => {
+  const { scores } = sceneScores({ meta: { host: 'x.com', title: 'podcast', channel: '', keywords: '', path: '' }, forced: 'action' });
+  assert.ok(scores.action >= 100);
+  assert.equal(argmax(scores), 'action');
+});
+
+test('pickScene：目前最強的時候不換', () => {
+  const r = pickScene({ speech: 3, music: 1, action: 0, short: 0 }, { scene: 'speech', now: 1000 });
+  assert.equal(r.changed, false);
+  assert.equal(r.reason, 'stable');
+});
+
+test('pickScene：分差不夠就不換（防止抖動）', () => {
+  const r = pickScene({ speech: 1.0, music: 1.5, action: 0, short: 0 }, { scene: 'speech', now: 1000 });
+  assert.equal(r.changed, false);
+  assert.equal(r.reason, 'weak');
+});
+
+test('pickScene：需要連續兩次評估都勝出才換', () => {
+  const sc = { speech: 1, music: 3, action: 0, short: 0 };
+  const a = pickScene(sc, { scene: 'speech', now: 1000, lastSwitchAt: -1e9 });
+  assert.equal(a.changed, false);
+  assert.equal(a.reason, 'confirm');
+  const b = pickScene(sc, { scene: 'speech', now: 6000, pending: a.pending, wins: a.wins, lastSwitchAt: -1e9 });
+  assert.equal(b.changed, true);
+  assert.equal(b.scene, 'music');
+});
+
+test('pickScene：兩次切換至少隔 15 秒', () => {
+  const sc = { speech: 1, music: 3, action: 0, short: 0 };
+  const r = pickScene(sc, { scene: 'speech', now: 10000, lastSwitchAt: 9000, pending: 'music', wins: 1 });
+  assert.equal(r.changed, false);
+  assert.equal(r.reason, 'cooldown');
+});
+
+test('pickScene：剛換過的場景要求更明顯的證據才會被換掉', () => {
+  const sc = { speech: 1.0, music: 2.0, action: 0, short: 0 }; // 分差 1.0 小於 1.2
+  const r = pickScene(sc, { scene: 'speech', now: 20000, lastSwitchAt: 10000, pending: 'music', wins: 1 });
+  assert.equal(r.changed, false);
+  assert.equal(r.reason, 'weak');
+});
+
+test('pickScene：force 只略過連續兩次的確認', () => {
+  const sc = { speech: 1, music: 3, action: 0, short: 0 };
+  const r = pickScene(sc, { scene: 'speech', now: 1000, lastSwitchAt: -1e9, force: true });
+  assert.equal(r.changed, true);
+  assert.equal(r.scene, 'music');
+});
+
+/* ───────────── 五、增益漸變數學 ───────────── */
+group('五、增益漸變數學');
+
+test('rampStep：以時間常數向目標逼近', () => {
+  const r = rampStep(0, 10, 0.5, 1);
+  assert.ok(near(r, 10 * (1 - Math.exp(-0.5)), 1e-9), 'got ' + r);
+  assert.ok(r > 0 && r < 10);
+});
+
+test('rampStep：時間常數越大走得越慢', () => {
+  assert.ok(rampStep(0, 10, 0.2, 2) < rampStep(0, 10, 0.2, 0.5));
+});
+
+test('rampStep：沒有時間就不移動', () => {
+  assert.equal(rampStep(3, 10, 0, 1), 3);
+  assert.equal(rampStep(3, 10, 0.1, 0), 3);
+});
+
+test('gainTau：降增益快、升增益慢', () => {
+  assert.equal(gainTau('speech', -1), SCENES.speech.tauDown);
+  assert.equal(gainTau('speech', 1), SCENES.speech.tauUp);
+  assert.ok(gainTau('speech', -1) < gainTau('speech', 1));
+});
+
+/* ───────────── 六、介面用的透明欄位 ───────────── */
+group('六、介面用的透明欄位');
+
+test('biasConfidence：沒有樣本時不可信', () => {
+  assert.equal(biasConfidence(0, 0), 0);
+  assert.equal(biasConfidence(undefined, 2), 0);
+});
+
+test('biasConfidence：樣本越多越可信，6 支以上視為可靠', () => {
+  assert.equal(biasConfidence(3, 0), 0.5);
+  assert.equal(biasConfidence(6, 0), 1);
+  assert.equal(biasConfidence(30, 0), 1);   // 上限就是 1
+});
+
+test('biasConfidence：偏差值很大時要打折（可能是誤判）', () => {
+  assert.equal(biasConfidence(6, 8), 0.5);
+  assert.equal(biasConfidence(6, -8), 0.5);
+  assert.equal(biasConfidence(6, 4), 0.75);
+});
+
+test('switchReasonText：已知原因有中文說明，未知原因回空字串', () => {
+  assert.ok(switchReasonText('switch').length > 0);
+  assert.ok(switchReasonText('confirm').length > 0);
+  assert.ok(switchReasonText('forced').length > 0);
+  assert.equal(switchReasonText('who-knows'), '');
+  assert.equal(switchReasonText(undefined), '');
+});
+
+/* ───────────── 結果 ───────────── */
+console.log('\n' + (fail ? '[FAIL] ' : '[OK] ') + pass + ' 項通過，' + fail + ' 項失敗');
+process.exitCode = fail ? 1 : 0;

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto Loudness 設定</title>
+<link rel="stylesheet" href="ui.css">
+<style>
+  .page { max-width: 760px; padding-bottom: 96px; }
+  .hero { display: flex; gap: var(--s-4); align-items: center; margin-bottom: var(--s-4); }
+  .hero img { border-radius: var(--r-lg); box-shadow: var(--shadow-1); }
+  h1 { font-size: var(--f-xl); letter-spacing: -.02em; }
+  .sub { margin: 3px 0 0; color: var(--muted); font-size: var(--f-md); }
+
+  .section { margin-bottom: var(--s-4); }
+  .section-head { display: flex; align-items: center; gap: var(--s-3); margin-bottom: var(--s-2); }
+  .section-no {
+    width: 28px; height: 28px; border-radius: 50%; flex: none;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--accent-soft); color: var(--accent); font-weight: var(--fw-bold); font-size: var(--f-sm);
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+  .section-title { font-size: var(--f-lg); font-weight: var(--fw-bold); }
+  .section-desc { margin: 0 0 var(--s-3) 40px; color: var(--muted); font-size: var(--f-sm); }
+  .section-desc.inline { margin-left: 0; margin-bottom: var(--s-3); }
+
+  label.field { display: block; font-size: var(--f-sm); font-weight: var(--fw-med); margin: var(--s-3) 0 5px; }
+  input[type=text], input[type=password], input[type=number], textarea, select {
+    width: 100%; padding: 8px 10px; font: inherit; font-size: var(--f-md);
+    border-radius: var(--r-sm); border: 1px solid var(--line-2); background: var(--bg); color: var(--fg);
+  }
+  textarea { font-family: ui-monospace, Consolas, monospace; font-size: var(--f-sm); resize: vertical; }
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-3); }
+  .row-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-3); }
+  .hint { color: var(--muted); font-size: var(--f-xs); margin-top: 5px; }
+  .radio-line { display: flex; gap: var(--s-4); flex-wrap: wrap; margin-top: var(--s-2); }
+  .radio-line label { display: flex; align-items: center; gap: 6px; font-size: var(--f-md); cursor: pointer; }
+  .inline-note { font-size: var(--f-sm); color: var(--muted); margin-top: var(--s-2); }
+
+  /* 學習資料表 */
+  .learn-table { width: 100%; border-collapse: collapse; font-size: var(--f-sm); }
+  .learn-table th, .learn-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .learn-table th { color: var(--muted); font-weight: var(--fw-med); font-size: var(--f-xs); text-transform: uppercase; letter-spacing: .06em; }
+  .learn-table td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .learn-table tr:last-child td { border-bottom: 0; }
+  .learn-table .none { color: var(--muted); font-style: normal; }
+  .bar-inline { height: 6px; border-radius: var(--r-pill); background: var(--surface-3); overflow: hidden; min-width: 70px; }
+  .bar-inline > i { display: block; height: 100%; background: var(--accent); }
+  details.raw { margin-top: var(--s-3); }
+  details.raw summary { cursor: pointer; color: var(--accent); font-size: var(--f-sm); }
+  pre { max-height: 280px; overflow: auto; padding: var(--s-3); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm); font-size: var(--f-xs); }
+  .save-bar { position: sticky; bottom: 0; display: flex; align-items: center; gap: var(--s-3); padding: var(--s-3);
+              background: var(--surface);
+              border: 1px solid var(--line-2); border-radius: var(--r-md); box-shadow: var(--shadow-2); margin-top: var(--s-4); }
+  .save-bar .msg { flex: 1; font-size: var(--f-sm); color: var(--ok); }
+  .tag-note { display: inline-block; font-size: var(--f-xs); color: var(--muted); border: 1px solid var(--line); border-radius: var(--r-pill); padding: 1px 8px; }
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="hero">
+    <img src="icons/icon128.png" width="52" height="52" alt="">
+    <div>
+      <h1>進階設定</h1>
+      <p class="sub">平常完全不需要碰這裡；想停用某些網站、固定場景、或接 LLM 時才需要。</p>
+    </div>
+  </header>
+
+  <!-- ① 網站停用 -->
+  <section class="section">
+    <div class="section-head"><span class="section-no">1</span><div class="section-title">網站停用</div></div>
+    <p class="section-desc inline">列出的網站完全不做任何音量調整（其他網站不受影響）。每行一個網域，例如 <code>example.com</code>。</p>
+    <div class="card">
+      <label class="field" for="hosts">停用的網域</label>
+      <textarea id="hosts" rows="4" placeholder="example.com&#10;example.org"></textarea>
+      <div class="hint" id="hosts-hint">0 個網站被停用</div>
+    </div>
+  </section>
+
+  <!-- ② 場景固定 -->
+  <section class="section">
+    <div class="section-head"><span class="section-no">2</span><div class="section-title">場景固定</div></div>
+    <p class="section-desc inline">自動辨識不準時，可以指定某個網站永遠用同一種場景。每行一組：<code>網域 = 場景</code>，場景可用 speech／music／action／short。</p>
+    <div class="card">
+      <label class="field" for="siteScene">固定規則</label>
+      <textarea id="siteScene" rows="3" placeholder="bilibili.com = speech"></textarea>
+      <div class="hint">留空＝全部自動辨識。目前有 <b id="sceneCount">0</b> 條規則。</div>
+      <div class="inline-note" id="sceneList"></div>
+    </div>
+  </section>
+
+  <!-- ③ 目標響度 -->
+  <section class="section">
+    <div class="section-head"><span class="section-no">3</span><div class="section-title">目標響度</div></div>
+    <p class="section-desc inline">決定「舒服的音量」要以多少 LUFS 為基準。自動模式會照你的使用習慣推算；手動模式則固定用你指定的值。</p>
+    <div class="card">
+      <div class="radio-line">
+        <label><input type="radio" name="targetMode" value="auto" id="mode-auto"> 自動（依習慣推算）</label>
+        <label><input type="radio" name="targetMode" value="manual" id="mode-manual"> 手動指定</label>
+      </div>
+      <div id="manualBox">
+        <div class="row-3">
+          <div><label class="field" for="base">人聲基準 (LUFS)</label><input type="number" id="base" min="-30" max="-8" step="0.5"></div>
+          <div><label class="field" for="relMusic">音樂相對 (dB)</label><input type="number" id="relMusic" min="-6" max="6" step="0.5"></div>
+          <div><label class="field" for="relAction">遊戲相對 (dB)</label><input type="number" id="relAction" min="-8" max="4" step="0.5"></div>
+        </div>
+        <div class="hint">數字越接近 0 越大聲（常見 −24 ～ −14）。也可以到「音量測試」頁用耳朵找出適合的值。</div>
+      </div>
+      <div class="inline-note" id="targetNote"></div>
+    </div>
+  </section>
+
+  <!-- ④ LLM -->
+  <section class="section">
+    <div class="section-head"><span class="section-no">4</span><div class="section-title">LLM 場景辨識</div><span class="tag-note">選用</span></div>
+    <p class="section-desc inline">讓本機的 Ollama 或 OpenAI 相容服務幫忙判斷影片類型。只會送出網站、標題、頻道；不送音訊。不設定也完全能用。</p>
+    <div class="card">
+      <div class="radio-line" style="margin-bottom:var(--s-3)">
+        <label><input type="checkbox" id="llmOn"> 啟用 LLM 場景辨識</label>
+      </div>
+      <div class="row-2">
+        <div><label class="field" for="provider">服務類型</label>
+          <select id="provider">
+            <option value="ollama">Ollama（本機）</option>
+            <option value="openai">OpenAI 相容 API</option>
+          </select></div>
+        <div><label class="field" for="model">模型</label><input type="text" id="model" placeholder="qwen2.5:1.5b"></div>
+      </div>
+      <label class="field" for="endpoint">Endpoint</label>
+      <input type="text" id="endpoint" placeholder="http://localhost:11434">
+      <label class="field" for="apiKey">API Key（僅 OpenAI 相容服務需要）</label>
+      <input type="password" id="apiKey" autocomplete="off">
+      <div class="hint">Ollama 需要設定 <code>OLLAMA_ORIGINS=chrome-extension://*</code> 才能接受本機擴充功能的連線。</div>
+    </div>
+  </section>
+
+  <!-- ⑤ 學習資料 -->
+  <section class="section">
+    <div class="section-head"><span class="section-no">5</span><div class="section-title">學習資料檢視</div></div>
+    <p class="section-desc inline">擴充功能從你的調整中學到的東西，全部只存在這台電腦上。這裡用白話看一下它到底學到了什麼。</p>
+    <div class="card">
+      <div id="learnSummary" class="inline-note" style="margin-bottom:var(--s-3)"></div>
+      <table class="learn-table">
+        <thead><tr><th>項目</th><th>內容</th><th>數值</th></tr></thead>
+        <tbody id="learnBody"></tbody>
+      </table>
+      <details class="raw"><summary>看原始資料（JSON）</summary><pre id="modelJson">{}</pre></details>
+      <div class="btn-row" style="margin-top:var(--s-3)">
+        <button class="btn btn--danger" id="reset">清除已學習的偏好</button>
+        <span class="hint" id="reset-note">會清除所有偏移、習慣基準與影片記憶，下次重新學習。</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="save-bar">
+    <span class="msg" id="msg" aria-live="polite"></span>
+    <button class="btn btn--primary" id="save">儲存設定</button>
+  </div>
+</main>
+<script src="ui.js"></script>
+<script src="options.js"></script>
+</body>
+</html>

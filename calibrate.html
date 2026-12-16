@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>音量測試 - Auto Loudness</title>
+<link rel="stylesheet" href="ui.css">
+<style>
+  .page { max-width: 720px; }
+  .hero { display: flex; gap: var(--s-4); align-items: center; margin-bottom: var(--s-4); }
+  .hero img { border-radius: var(--r-lg); box-shadow: var(--shadow-1); }
+  h1 { font-size: var(--f-xl); letter-spacing: -.02em; }
+  .sub { margin: 3px 0 0; color: var(--muted); font-size: var(--f-md); }
+
+  .card { margin-bottom: var(--s-3); }
+  .card.done { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 5%, var(--surface)); }
+  .card.note { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+  .card.note b { font-size: var(--f-md); }
+
+  /* ── 音量刻度尺（每個測試音一組）── */
+  .scale { margin: var(--s-3) 0 var(--s-2); }
+  .scale__track {
+    position: relative; height: 34px; border-radius: var(--r-sm); border: 1px solid var(--line);
+    background: linear-gradient(90deg,
+      color-mix(in srgb, var(--cold) 26%, var(--surface)) 0%,
+      color-mix(in srgb, var(--cold) 10%, var(--surface)) 22%,
+      color-mix(in srgb, var(--ok) 22%, var(--surface)) 38%,
+      color-mix(in srgb, var(--ok) 22%, var(--surface)) 62%,
+      color-mix(in srgb, var(--hot) 12%, var(--surface)) 78%,
+      color-mix(in srgb, var(--hot) 26%, var(--surface)) 100%);
+  }
+  .scale__comfort { position: absolute; top: 0; bottom: 0; border-left: 1px solid color-mix(in srgb, var(--ok) 70%, transparent); border-right: 1px solid color-mix(in srgb, var(--ok) 70%, transparent); }
+  .scale__gap { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--hot) 34%, transparent); transition: left .25s, width .25s; }
+  .scale__gap--cold { background: color-mix(in srgb, var(--cold) 34%, transparent); }
+  .scale__now {
+    position: absolute; top: 50%; width: 15px; height: 15px; margin: -7.5px 0 0 -7.5px; border-radius: 50%;
+    background: var(--fg); border: 2px solid var(--surface); box-shadow: 0 0 0 2px var(--line-2);
+    transition: left .25s ease; z-index: 2;
+  }
+  .scale__now--ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 35%, transparent); }
+  .scale__now--hot { background: var(--hot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 35%, transparent); }
+  .scale__now--cold { background: var(--cold); box-shadow: 0 0 0 3px color-mix(in srgb, var(--cold) 35%, transparent); }
+  .scale__ticks { position: absolute; inset: 0; }
+  .scale__ticks i { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--fg) 14%, transparent); }
+  .scale__nums { display: flex; justify-content: space-between; font-size: var(--f-xs); color: var(--muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .scale__state { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-2); font-size: var(--f-sm); margin-top: var(--s-2); }
+  .scale__state .lvl { font-size: var(--f-md); font-weight: var(--fw-bold); }
+  .scale__state .dist { color: var(--muted); font-size: var(--f-xs); }
+  .scale__state .dist b { color: var(--fg); }
+  .scale__state.is-ok .lvl { color: var(--ok); }
+  .scale__state.is-hot .lvl { color: var(--hot); }
+  .scale__state.is-cold .lvl { color: var(--cold); }
+
+  /* ── 波形回饋 ── */
+  .wave { margin-top: var(--s-3); }
+  .wave__box {
+    position: relative; height: 56px; border-radius: var(--r-sm); overflow: hidden;
+    border: 1px solid var(--line); background: var(--surface-2);
+  }
+  .wave canvas { display: block; width: 100%; height: 100%; }
+  .wave__idle {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-size: var(--f-sm); pointer-events: none; transition: opacity .2s;
+  }
+  .wave__idle.hidden { opacity: 0; }
+  .wave__meter { height: 6px; border-radius: var(--r-pill); background: var(--surface-3); margin-top: 6px; overflow: hidden; }
+  .wave__meter > i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .1s linear, background .2s; }
+
+  .meta { display: flex; justify-content: space-between; align-items: baseline; font-size: var(--f-sm); color: var(--muted); }
+  .meta b { color: var(--fg); font-size: var(--f-md); font-variant-numeric: tabular-nums; }
+  .result { min-height: 1.4em; margin-top: var(--s-2); font-size: var(--f-sm); color: var(--ok); }
+  label.opt { display: flex; gap: var(--s-2); align-items: center; margin: var(--s-2) 0; cursor: pointer; font-size: var(--f-md); }
+  details { margin-top: var(--s-2); }
+  summary { cursor: pointer; color: var(--accent); font-size: var(--f-sm); }
+  .msg { min-height: 1.4em; margin-top: var(--s-2); font-size: var(--f-sm); }
+  input[type=number] { width: 96px; padding: 6px 8px; font: inherit; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+  input[type=range] { width: 100%; margin: var(--s-3) 0 2px; accent-color: var(--accent); }
+
+  /* 結果一覽 */
+  .result-ruler { position: relative; height: 30px; margin-top: var(--s-3); }
+  .result-ruler .rr-track { position: absolute; inset: 0; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--surface-2); }
+  .result-ruler .rr-comfort { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--ok) 20%, transparent); }
+  .result-ruler .rr-mark { position: absolute; top: 4px; bottom: 4px; width: 3px; border-radius: 2px; }
+  .result-ruler .rr-lab { position: absolute; top: -16px; font-size: var(--f-xs); color: var(--muted); transform: translateX(-50%); white-space: nowrap; }
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="hero">
+    <img src="icons/icon128.png" width="52" height="52" alt="">
+    <div>
+      <h1>音量測試：找出你舒服的音量</h1>
+      <p class="sub">約 1～2 分鐘。之後所有影片都會調成你覺得舒服的程度。</p>
+    </div>
+  </header>
+
+  <section class="card note">
+    <b>開始前請先：</b>
+    <ol style="margin:6px 0 0;padding-left:20px">
+      <li>把電腦的系統音量調到你<b>平常看影片的位置</b>（測完後不要再大幅改動）。</li>
+      <li>戴上平常用的耳機，或使用平常的喇叭。</li>
+      <li>建議從小聲開始，慢慢調大，保護耳朵。</li>
+    </ol>
+  </section>
+
+  <section class="card" id="current">
+    <div class="card__head">
+      <div class="card__title">目前設定</div>
+      <span class="pill pill--idle" id="cur-pill">讀取中…</span>
+    </div>
+    <p class="muted" id="cur-text"></p>
+    <div class="btn-row"><button class="btn" id="to-auto">恢復成自動（依我的習慣推算）</button></div>
+    <details>
+      <summary>我已經知道想要的數值，直接輸入</summary>
+      <p class="muted">人聲的基準響度，數字越接近 0 越大聲（常見範圍 −24 ～ −14）。</p>
+      <label>基準 <input id="num" type="number" min="-30" max="-8" step="0.5" value="-20"> LUFS</label>
+      <button class="btn" id="num-apply">套用</button>
+    </details>
+  </section>
+
+  <div id="cards"></div>
+
+  <section class="card" id="summary">
+    <div class="card__head"><div class="card__title">你的結果</div></div>
+    <p id="sum-text" class="muted"></p>
+    <div class="result-ruler" id="rr" hidden>
+      <div class="rr-track"></div>
+      <div class="rr-comfort"></div>
+    </div>
+    <div class="ruler__scale" id="rr-scale" hidden><span>−34</span><span>−20</span><span>−10</span></div>
+    <label class="opt"><input type="checkbox" id="learn" checked> 繼續從我平常的調整中學習（建議）</label>
+    <div class="btn-row"><button class="btn btn--primary" id="save" disabled>儲存並套用</button></div>
+    <div class="msg" id="msg" aria-live="polite"></div>
+    <p class="muted">換耳機或喇叭、或大幅改變系統音量後，建議重做一次。已開著的影片要下一支才會套用新設定。</p>
+  </section>
+</main>
+<script src="ui.js"></script>
+<script src="calibrate.js"></script>
+</body>
+</html>
