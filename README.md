@@ -21,7 +21,7 @@
 
 ## 安裝（開發者模式載入，未封裝）
 
-1. 下載或 clone 本倉庫。
+1. 下載本倉庫，或到 [Releases](https://github.com/Sid-1996/auto-loudness/releases/latest) 下載 `auto-loudness-x.y.z.zip` 並解壓縮到一個資料夾。
 2. 開啟 Chrome 的 `chrome://extensions`。
 3. 打開右上角「開發人員模式」。
 4. 點「載入未封裝項目」，選擇這個資料夾。
