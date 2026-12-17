@@ -82,16 +82,84 @@ async function classify(meta) {
 }
 
 
+/* ───────────── 版本更新通知（只提醒，不自動更新／下載） ───────────── */
+// 本擴充沒有 update_url，Chrome 不會自動更新；這裡只向 GitHub Releases 查詢最新版本，
+// 有新版本時在工具列徽章與彈窗提示。下載與重新載入由使用者自己處理。
+const RELEASE_REPO = 'Sid-1996/auto-loudness';
+const RELEASE_API = `https://api.github.com/repos/${RELEASE_REPO}/releases/latest`;
+const RELEASE_PAGE = `https://github.com/${RELEASE_REPO}/releases`;
+const UPDATE_ALARM = 'updateCheck';
+const UPDATE_CHECK_MIN_MS = 12 * 3600e3;   // 自動檢查最多每 12 小時一次
+let updateCheckPromise = null;
+
+async function getUpdate() { return (await chrome.storage.local.get('update')).update || {}; }
+async function setUpdate(patch) {
+  const u = { ...(await getUpdate()), ...patch };
+  await chrome.storage.local.set({ update: u });
+  return u;
+}
+
+// 目前安裝的版本是否比 Release 舊（使用者自己更新過也會立刻反映）
+function updateAvailable(u) {
+  return !!(u?.latest && u.skipped !== u.latest &&
+    Core?.isNewerVersion?.(u.latest, chrome.runtime.getManifest().version));
+}
+
+function checkUpdate(force = false) {
+  if (updateCheckPromise) return updateCheckPromise;
+  updateCheckPromise = (async () => {
+    const u = await getUpdate();
+    const { settings } = await chrome.storage.local.get('settings');
+    if (!force && settings?.updateCheck === false) return u;
+    if (!force && Date.now() - (u.lastTryAt || 0) < UPDATE_CHECK_MIN_MS) return u;
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const r = await fetch(RELEASE_API, { signal: ctrl.signal, headers: { Accept: 'application/vnd.github+json' } });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const rel = await r.json();
+      const latest = String(rel?.tag_name || rel?.name || '').trim();
+      if (!latest) throw new Error('Release 沒有版本標籤');
+      return await setUpdate({
+        latest,
+        url: rel.html_url || RELEASE_PAGE,
+        name: rel.name || '',
+        notes: String(rel.body || '').slice(0, 4000),
+        publishedAt: rel.published_at || null,
+        checkedAt: Date.now(), lastTryAt: Date.now(), error: null
+      });
+    } catch (e) {
+      // 離線、速率限制或 API 變動時保留上次成功的結果，只記下錯誤
+      return await setUpdate({
+        lastTryAt: Date.now(),
+        error: e?.name === 'AbortError' ? '連線逾時' : String(e?.message || e)
+      });
+    } finally { clearTimeout(timer); }
+  })().finally(() => { updateCheckPromise = null; });
+  return updateCheckPromise;
+}
+
 /* ───────────── 安裝引導 / 權限提示 ───────────── */
 const WELCOME = chrome.runtime.getURL('welcome.html');
 
 chrome.runtime.onInstalled.addListener(async () => {
   const s = await getSetup();
   if (!s.welcomed) { await setSetup({ welcomed: true }); openSetup(); } // 全新安裝或更新後第一次：打開設定引導
+  checkUpdate();   // 尊重「自動檢查」設定；手動檢查才用 force
   refreshBadge();
 });
-chrome.runtime.onStartup.addListener(refreshBadge);
-chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.setup) refreshBadge(); });
+chrome.runtime.onStartup.addListener(() => { checkUpdate(); refreshBadge(); });
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === 'local' && (ch.setup || ch.update)) refreshBadge();
+});
+chrome.alarms.onAlarm.addListener(a => { if (a?.name === UPDATE_ALARM) checkUpdate(); });
+// 已存在就不要重建：每次 service worker 啟動都 create 會把 12 小時的計時重設，永遠等不到。
+try {
+  chrome.alarms.get(UPDATE_ALARM, a => {
+    if (!a) chrome.alarms.create(UPDATE_ALARM, { periodInMinutes: 12 * 60 });
+  });
+} catch {}
 
 async function getSetup() { return (await chrome.storage.local.get('setup')).setup || {}; }
 async function setSetup(patch) {
@@ -100,13 +168,20 @@ async function setSetup(patch) {
   return s;
 }
 
-// 還需要設定時，在工具列圖示上顯示橘色「!」
+// 還需要設定時顯示橘色「!」；有新版本時顯示藍色「↑」（只提示，不下載）
 async function refreshBadge() {
   const s = await getSetup();
   const need = s.autoplay === false && !s.dismissed;
-  await chrome.action.setBadgeText({ text: need ? '!' : '' });
+  const u = await getUpdate();
+  const upd = updateAvailable(u);
+  await chrome.action.setBadgeText({ text: need ? '!' : upd ? '↑' : '' });
   if (need) await chrome.action.setBadgeBackgroundColor({ color: '#e0a100' });
-  await chrome.action.setTitle({ title: need ? 'Auto Loudness：還差一步設定，點我完成' : 'Auto Loudness' });
+  else if (upd) await chrome.action.setBadgeBackgroundColor({ color: '#2f6df6' });
+  await chrome.action.setTitle({
+    title: need ? 'Auto Loudness：還差一步設定，點我完成'
+      : upd ? `Auto Loudness：有新版本 v${String(u.latest).replace(/^v/i, '')} 可更新`
+      : 'Auto Loudness'
+  });
 }
 
 function openSetup(step) {
@@ -164,6 +239,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return true;
     case 'dismissSetup':
       setSetup({ dismissed: true }).then(() => sendResponse(true));
+      return true;
+    case 'checkUpdate':
+      checkUpdate(!!msg.force).then(sendResponse, () => sendResponse(null));
       return true;
   }
 });

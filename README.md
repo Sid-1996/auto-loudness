@@ -30,10 +30,11 @@ Auto Loudness 會用 **BS.1770 響度量測（LUFS）** 算出每支影片「內
 - **BS.1770 響度量測**：K 加權、絕對／相對門檻（`core.js` 純邏輯，附 Node 測試）。
 - **目標音量由你掌控**：音量測試頁合成測試音，調到你覺得舒服的音量後存成目標；也可直接輸入數值。沒設定時依使用習慣自動推算。
 - **越用越貼合**：從你手動調整音量的行為學習（全站／場景／時段／網站／網站×場景，隱式＋顯式），並在彈窗透明顯示基準、偏移與觀察進度。學習資料只存在你的瀏覽器。
-- **場景辨識**：依標題／頻道／網址／音訊特徵判斷 人聲教學／音樂／遊戲動作／短影音，各自有不同增益上限與軟限幅；可選用本機 Ollama 或 OpenAI 相容服務（不啟用就完全不連網）。
+- **場景辨識**：依標題／頻道／網址／音訊特徵判斷 人聲教學／音樂／遊戲動作／短影音，各自有不同增益上限與軟限幅；可選用本機 Ollama 或 OpenAI 相容服務（不啟用就不會為了場景辨識連網）。
 - **網站衝突相容**：B站（bilibili）播放器內建的「響度正規化」會接管同一個 `<video>`；`mainworld.js` 讓它改用靜音替代節點，播放器能正常換片、聲音仍由本擴充輸出。
 - **彈窗**：即時狀態、這支太大聲／太小聲一鍵微調、網站開關、場景固定、護欄開關、重設。
 - **音量測試頁**與**首次設定引導頁**（自動啟動、釘選、舒適音量、無痕、進階）。
+- **版本更新提示**：GitHub 有新 Release 時在工具列圖示與彈窗提示；**不自動更新、不自動下載**，由你自己下載新版重新載入。
 
 ## 適用對象與網站
 
@@ -100,8 +101,8 @@ YouTube 可用。有 DRM 的串流服務（Netflix、Disney+ 等）通常會擋�
 ## 隱私
 
 - 學習資料、設定、影片記憶全部只存在本機的 `chrome.storage.local`。
-- 除你主動啟用的 LLM 場景分類（送到你自己設定的本機 Ollama 或端點）之外，不連任何網路。
-- 權限只有 `storage` 與 `<all_urls>`（後者是為了在所有影音網站上量測與接管媒體元素）。
+- 除你主動啟用的 LLM 場景分類（送到你自己設定的本機 Ollama 或端點）與版本更新檢查（只向 GitHub Releases 查詢最新版本，不傳送任何使用資料）之外，不連任何網路。
+- 權限只有 `storage`、`alarms` 與 `<all_urls>`（`alarms` 用於定期檢查新版本；`<all_urls>` 是為了在所有影音網站上量測與接管媒體元素）。
 - 完整 [隱私權政策](https://sid-1996.github.io/auto-loudness/privacy.html)。
 
 ## 檔案結構
@@ -109,15 +110,15 @@ YouTube 可用。有 DRM 的串流服務（Netflix、Disney+ 等）通常會擋�
 | 檔案 | 用途 |
 |---|---|
 | `manifest.json` | MV3 資訊；`content_scripts` 含一個 MAIN world（`mainworld.js`）與一個擴充世界（`core.js`＋`content.js`） |
-| `core.js` | 純邏輯核心（無瀏覽器 API）：響度計算、學習權重、目標響度、場景評分與防抖動、漸變數學 |
+| `core.js` | 純邏輯核心（無瀏覽器 API）：響度計算、學習權重、目標響度、場景評分與防抖動、漸變數學、版本比較 |
 | `content.js` | 核心：量測、校準、學習、場景辨識、接管媒體元素、護欄、自癒、彈窗訊息 |
 | `mainworld.js` | MAIN world：攔截 `createMediaElementSource`，網站搶先／重複接管同一元素時給它靜音替代節點 |
-| `background.js` | service worker：選用 LLM 分類、安裝引導、工具列徽章、自動播放檢測 |
+| `background.js` | service worker：選用 LLM 分類、安裝引導、工具列徽章、自動播放檢測、版本更新檢查（只提醒，不下載） |
 | `ui.css` / `ui.js` | 共用設計系統（色彩、深淺色、元件、刻度尺與增益條繪製） |
-| `popup.html/js` | 工具列彈窗 |
+| `popup.html/js` | 工具列彈窗（含新版本提醒與贊助連結） |
 | `welcome.html/js` | 首次安裝／更新引導頁與自動播放設定 |
 | `calibrate.html/js` | 音量測試頁（合成測試音） |
-| `options.html/js` | 進階設定：停用網站、LLM、檢視學到的資料 |
+| `options.html/js` | 進階設定：停用網站、LLM、版本與更新、檢視學到的資料 |
 | `icons/` | 擴充功能圖示（16/32/48/128） |
 | `tests/core.test.js` | 單元測試（Node、零外部依賴） |
 | `docs/` | 問題根因與修復報告 |
@@ -148,9 +149,19 @@ node --check content.js      # 語法檢查
 - Learns your listening habits locally (site / scene / time-of-day offsets) and adapts to your target loudness.
 - Scene detection for speech, music, action and short clips; optional local LLM classification via Ollama.
 - Zero external dependencies, no build step. Load unpacked from `chrome://extensions` (Chrome 111+).
-- All data stays on your device; no network calls unless you enable your own LLM endpoint.
+- All data stays on your device; the only network calls are the optional GitHub release check and your own LLM endpoint (if enabled).
 
 Keywords: automatic volume control, loudness normalization, volume equalizer, LUFS meter, BS.1770, Web Audio API, GainNode, bilibili volume, youtube volume leveling, Chrome extension.
+
+## 作者與贊助
+
+作者：[Sid-1996](https://github.com/Sid-1996)（Sid）。如果這套工具對你有幫助，歡迎小額贊助支持後續開發：
+
+| ECPAY | PayPal |
+| :---: | :---: |
+| [贊助](https://p.ecpay.com.tw/E0E3A) | [贊助](https://www.paypal.com/ncp/payment/GJS4D5VTSVWG4) |
+
+選項頁底部與工具列彈窗也有相同的贊助連結。
 
 ## 授權
 

@@ -16,7 +16,12 @@
   const COMFORT = [-26, -18];          // 舒適區（LUFS）
   const RULER = { min: -40, max: -6 };
   const GAIN = { min: -20, max: 12 };
+  const RELEASE_PAGE = 'https://github.com/Sid-1996/auto-loudness/releases';
   const period = () => { const h = new Date().getHours(); return h >= 23 || h < 7 ? 'night' : 'day'; };
+  const openTab = url => {
+    if (window.AL.C) chrome.tabs.create({ url });
+    else window.open(url, '_blank');
+  };
 
   let tab = null, host = '', settings = {}, model = {}, resetArmed = false;
 
@@ -107,6 +112,34 @@
     const streak = res?.volStreak || 0;
     $('learnNote').textContent = (learnOn ? '' : '學習已關閉：目前的偏移不會再變動。') +
       (streak > 1 ? '（你剛剛連續往同一方向調整 ' + streak + ' 次）' : '');
+  }
+
+  /* ── 新版本提醒（只提醒，不下載、不自動更新） ── */
+  function updateIsNew(u) {
+    if (!u?.latest || u.skipped === u.latest || !window.AL.C) return false;
+    const isNewer = window.ALCore?.isNewerVersion;
+    return typeof isNewer === 'function'
+      ? isNewer(u.latest, chrome.runtime.getManifest().version)
+      : !!u.newer;
+  }
+
+  function renderUpdate(u) {
+    const show = updateIsNew(u);
+    $('updateCard').hidden = !show;
+    if (!show) return;
+    const cur = chrome.runtime.getManifest().version;
+    $('updateVer').textContent = 'v' + String(u.latest).replace(/^v/i, '');
+    $('updateNote').textContent = '目前 v' + cur + '。不會自動更新或下載，請自行到 Release 頁面取得新版。';
+    $('updateOpen').dataset.url = u.url || RELEASE_PAGE;
+  }
+
+  async function refreshUpdate() {
+    if (!window.AL.C) return;
+    renderUpdate((await storeGet('update')).update || {});
+    try {
+      const r = await chrome.runtime.sendMessage({ type: 'checkUpdate' });
+      if (r) renderUpdate(r);
+    } catch {}
   }
 
   /* ── 狀態列 ── */
@@ -235,7 +268,7 @@
       if (!url || !/^https?:$/.test(url.protocol)) {
         $('host').textContent = '';
         setState('', '此頁面不支援', '請在一般網頁（http/https）使用。', 'idle', '不支援');
-        $$('.card, details.more, .nudge, .foot').forEach(elx => elx.classList.add('disabled-area'));
+        $$('.card, details.more, .nudge, .foot, .sponsor').forEach(elx => elx.classList.add('disabled-area'));
         return;
       }
       host = url.hostname;
@@ -315,8 +348,19 @@
       chrome.runtime.openOptionsPage();
     });
 
+    $('updateOpen').addEventListener('click', () => openTab($('updateOpen').dataset.url || RELEASE_PAGE));
+    $('updateLater').addEventListener('click', async () => {
+      const { update: u = {} } = await storeGet('update');
+      if (!u.latest) return;
+      await storeSet({ update: { ...u, skipped: u.latest } });
+      $('updateCard').hidden = true;
+    });
+    $('sponsorEcpay').addEventListener('click', () => openTab('https://p.ecpay.com.tw/E0E3A'));
+    $('sponsorPaypal').addEventListener('click', () => openTab('https://www.paypal.com/ncp/payment/GJS4D5VTSVWG4'));
+
     poll();
     setInterval(poll, 600);
+    refreshUpdate();
   }
 
   init();

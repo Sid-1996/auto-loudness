@@ -265,6 +265,51 @@
     return delta < 0 ? S.tauDown : S.tauUp;
   };
 
+  /* ───────────── 版本比較（更新通知用） ───────────── */
+  // "v3.2.0"、"3.2"、"3.2.0-beta.1" 都能比：忽略 v 前綴與 +build，
+  // 缺少的段視為 0（3.2 == 3.2.0），預發布版（-beta）比同號正式版小。
+  function parseVersion(v) {
+    const raw = String(v ?? '').trim().replace(/^v/i, '').split('+')[0];
+    const dash = raw.indexOf('-');
+    const corePart = dash < 0 ? raw : raw.slice(0, dash);
+    const pre = dash < 0 ? '' : raw.slice(dash + 1);
+    const nums = corePart.split('.').map(x => {
+      const n = parseInt(x, 10);
+      return Number.isFinite(n) ? n : 0;
+    });
+    while (nums.length && nums[nums.length - 1] === 0) nums.pop(); // 去掉尾端的 0：3.2.0 與 3.2 相同
+    return { nums, pre };
+  }
+
+  function comparePre(a, b) {
+    if (!a && !b) return 0;
+    if (!a) return 1;    // 正式版 > 預發布版
+    if (!b) return -1;
+    const as = a.split('.'), bs = b.split('.');
+    for (let i = 0; i < Math.max(as.length, bs.length); i++) {
+      const x = as[i], y = bs[i];
+      if (x === undefined) return -1;
+      if (y === undefined) return 1;
+      const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+      if (nx && ny) { const d = Number(x) - Number(y); if (d) return d > 0 ? 1 : -1; }
+      else if (nx !== ny) return nx ? -1 : 1;  // semver：數字識別碼 < 字母識別碼
+      else if (x !== y) return x > y ? 1 : -1;
+    }
+    return 0;
+  }
+
+  // 回傳 1（a 比 b 新）、0（相同）、-1（a 比 b 舊）
+  function compareVersions(a, b) {
+    const x = parseVersion(a), y = parseVersion(b);
+    for (let i = 0; i < Math.max(x.nums.length, y.nums.length); i++) {
+      const d = (x.nums[i] || 0) - (y.nums[i] || 0);
+      if (d) return d > 0 ? 1 : -1;
+    }
+    return comparePre(x.pre, y.pre);
+  }
+
+  const isNewerVersion = (latest, current) => compareVersions(latest, current) > 0;
+
   return {
     clamp, ramp, db2lin, lin2db, msToLufs, meanOf, median, ABS_GATE_MS,
     gatedLufs, histLufs,
@@ -274,6 +319,7 @@
     RX, HOST, PATH_RULES, argmax, sceneScores,
     SWITCH_MARGIN, SWITCH_MARGIN_FRESH, SWITCH_GAP, SWITCH_FRESH, SWITCH_CONFIRM, pickScene,
     rampStep, gainTau,
+    parseVersion, compareVersions, isNewerVersion,
     BIAS_CONF_SAMPLES, biasConfidence, SWITCH_REASON_TEXT, switchReasonText
   };
 });

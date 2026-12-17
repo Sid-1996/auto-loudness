@@ -99,6 +99,17 @@
   .cta-fix { margin-top: var(--s-3); }
   .disabled-area { opacity: .45; pointer-events: none; }
   .muted-note { color: var(--muted); font-size: var(--f-xs); margin-top: var(--s-2); }
+
+  /* 新版本提醒（只提醒，不下載） */
+  .update-card { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: var(--accent-soft); }
+  .update-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-2); }
+  .update-title { font-weight: var(--fw-bold); font-size: var(--f-md); }
+  .update-title b { color: var(--accent); }
+  .update-card .hint { margin-top: 2px; }
+
+  /* 贊助 */
+  .sponsor { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 0 4px var(--s-2); font-size: var(--f-xs); color: var(--muted); }
+  .sponsor .spacer { flex: 1; }
 </style>
 </head>
 <body>
@@ -106,6 +117,20 @@
     <div class="brand"><img src="icons/icon32.png" width="20" height="20" alt="">Auto Loudness</div>
     <div class="host" id="host"></div>
   </header>
+
+  <!-- ⓪ 新版本提醒：只提示，不下載、不自動更新 -->
+  <section class="card update-card" id="updateCard" hidden>
+    <div class="update-head">
+      <div>
+        <div class="update-title">有新版本 <b id="updateVer"></b></div>
+        <div class="hint" id="updateNote"></div>
+      </div>
+      <button class="link" id="updateLater">稍後</button>
+    </div>
+    <div class="btn-row" style="margin-top:var(--s-3)">
+      <button class="btn btn--primary" id="updateOpen">查看 Release 頁面</button>
+    </div>
+  </section>
 
   <!-- ① 現在狀態（含響度視覺化） -->
   <section class="card" aria-live="polite">
@@ -263,7 +288,14 @@
     <span class="spacer"></span>
   </div>
 
+  <div class="sponsor">
+    <span>覺得這工具對你有幫助？</span>
+    <button class="link" id="sponsorEcpay">ECPAY 贊助</button>
+    <button class="link" id="sponsorPaypal">PayPal</button>
+  </div>
+
   <script src="ui.js"></script>
+  <script src="core.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

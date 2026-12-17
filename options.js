@@ -6,11 +6,13 @@
   const { $, $$, el, storeGet, storeSet, fmt, signed } = window.AL;
 
   const SCENES = { speech: '人聲／教學', music: '音樂', action: '遊戲／動作', short: '短影音' };
+  const RELEASE_PAGE = 'https://github.com/Sid-1996/auto-loudness/releases';
   const DEF = {
     disabledHosts: [],
     siteScene: {},
     guard: true,
     learn: true,
+    updateCheck: true,
     llm: { enabled: false, provider: 'ollama', endpoint: 'http://localhost:11434', model: 'qwen2.5:1.5b', apiKey: '' }
   };
   let settings = null, model = null;
@@ -31,6 +33,7 @@
     $('endpoint').value = settings.llm.endpoint;
     $('model').value = settings.llm.model;
     $('apiKey').value = settings.llm.apiKey;
+    $('updateOn').checked = settings.updateCheck !== false;
 
     const t = settings.target || {};
     const manual = t.mode === 'manual';
@@ -43,6 +46,27 @@
 
     renderCounts();
     renderLearn();
+    renderUpdate((await storeGet('update')).update || {});
+  }
+
+  /* ── 版本與更新（只提醒，不下載） ── */
+  function currentVersion() {
+    return window.AL.C ? chrome.runtime.getManifest().version : '';
+  }
+
+  function renderUpdate(u = {}) {
+    const cur = currentVersion();
+    $('verNow').textContent = cur ? '目前版本：v' + cur : '目前版本：–';
+    const at = u.checkedAt ? new Date(u.checkedAt).toLocaleString() : '';
+    if (u.latest) {
+      const latest = String(u.latest).replace(/^v/i, '');
+      const isNew = !!cur && window.ALCore?.isNewerVersion?.(u.latest, cur);
+      $('verLatest').textContent = '最新 Release：v' + latest + (isNew ? '（有新版本）' : '（已是最新）') +
+        (at ? '　上次檢查：' + at : '');
+    } else {
+      $('verLatest').textContent = at ? '尚未取得 Release 資訊（上次檢查：' + at + '）' : '尚未檢查過 Release。';
+    }
+    $('updateMsg').textContent = u.error ? '上次檢查失敗：' + u.error + '（不影響其他功能）' : '';
   }
 
   function syncTargetMode() {
@@ -117,6 +141,23 @@
   });
   $$('input[name=targetMode]').forEach(r => r.addEventListener('change', syncTargetMode));
 
+  $('checkUpdate').addEventListener('click', async () => {
+    const b = $('checkUpdate');
+    b.disabled = true;
+    $('updateMsg').textContent = '檢查中…';
+    let r = null;
+    try { r = await chrome.runtime.sendMessage({ type: 'checkUpdate', force: true }); } catch {}
+    b.disabled = false;
+    if (!r) { $('updateMsg').textContent = '沒有收到結果，請稍後再試。'; return; }
+    renderUpdate(r);
+    if (!r.error) $('updateMsg').textContent = r.latest ? '✓ 檢查完成。' : '✓ 檢查完成，但沒有版本資訊。';
+  });
+
+  $('openRelease').addEventListener('click', async () => {
+    const u = (await storeGet('update')).update || {};
+    chrome.tabs.create({ url: u.url || RELEASE_PAGE });
+  });
+
   $('save').addEventListener('click', async () => {
     // 存檔前先讀「最新」的 settings（可能剛好在別的頁面改過，例如音量測試頁存了目標響度）
     const cur = (await storeGet('settings')).settings || {};
@@ -133,7 +174,7 @@
       : { ...prevTarget, mode: 'auto' };
 
     // 只覆寫這個頁面負責的欄位；其餘欄位（target 以外的 guard / learn / 任何自訂欄位…）原封不動保留
-    const next = { ...cur, disabledHosts: hosts, siteScene, target };
+    const next = { ...cur, disabledHosts: hosts, siteScene, target, updateCheck: $('updateOn').checked };
     next.llm = { ...(cur.llm || {}), enabled: $('llmOn').checked, provider: $('provider').value,
                  endpoint: $('endpoint').value.trim(), model: $('model').value.trim(), apiKey: $('apiKey').value };
     await storeSet({ settings: next });

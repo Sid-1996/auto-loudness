@@ -12,24 +12,24 @@
 2. **目標響度由使用者掌控**：可用「音量測試」頁找出舒服的音量，或直接輸入數值；預設才是自動推算。
 3. **盡量全自動，需要權限／設定時要主動、便捷地引導**（引導頁、工具列徽章、頁內提醒、一鍵腳本、即時檢測）。
 4. **越用越貼合**：從使用者調整音量的行為學習，而且要透明（彈窗顯示基準、偏移、觀察進度）。
-5. 介面與註解使用**繁體中文**；零外部依賴、無建置步驟；除了選用的 LLM 之外不連網；學習資料只存在本機。
+5. 介面與註解使用**繁體中文**；零外部依賴、無建置步驟；除了選用的 LLM 與版本更新檢查（只查 GitHub Releases）之外不連網；學習資料只存在本機。
 
 ## 檔案地圖
 | 檔案 | 用途 |
 |---|---|
-| `manifest.json` | MV3；權限只有 `storage` + `<all_urls>`；兩個 content script：`mainworld.js`（`world:"MAIN"`，先跑）與 `core.js`+`content.js`（隔離世界），皆 `document_start`、`all_frames` |
+| `manifest.json` | MV3；權限只有 `storage` + `alarms` + `<all_urls>`（`alarms` 用於定期檢查新版本；沒有 `update_url`，Chrome 不會自動更新）；兩個 content script：`mainworld.js`（`world:"MAIN"`，先跑）與 `core.js`+`content.js`（隔離世界），皆 `document_start`、`all_frames` |
 | `mainworld.js` | **MAIN world 相容補丁**：攔截 `AudioContext.prototype.createMediaElementSource`，元素已被接走時回傳同 context 的**靜音替代節點**（gain 0），避免網站自己的音訊程式擲例外而卡死播放器 |
-| `core.js` | **純邏輯核心**（無瀏覽器 API）：響度計算、學習權重、目標響度、場景評分與防抖動、漸變數學。瀏覽器掛在 `globalThis.ALCore`，Node 用 `require` 取用 |
+| `core.js` | **純邏輯核心**（無瀏覽器 API）：響度計算、學習權重、目標響度、場景評分與防抖動、漸變數學、版本比較（`compareVersions`/`isNewerVersion`）。瀏覽器掛在 `globalThis.ALCore`，Node 用 `require` 取用 |
 | `content.js` | **核心**，單一 IIFE（約 950 行）：量測、校準、學習、場景辨識、接管媒體元素、彈窗/提醒訊息；純邏輯一律取用 `core.js` |
-| `background.js` | service worker：選用的 LLM 場景分類、安裝引導、工具列徽章、自動播放檢測 |
+| `background.js` | service worker：選用的 LLM 場景分類、安裝引導、工具列徽章、自動播放檢測、版本更新檢查（只提醒，不自動更新／下載） |
 | `ui.css` / `ui.js` | **共用設計系統**：色彩/圓角/間距/字階/狀態色 token、深色淺色、四個頁面共用；含刻度尺、增益條、進度條的繪製工具 |
-| `popup.html/js` | 工具列彈窗：即時狀態、這支太大聲/太小聲、網站開關、場景固定、護欄開關、重設 |
+| `popup.html/js` | 工具列彈窗：即時狀態、這支太大聲/太小聲、網站開關、場景固定、護欄開關、重設、新版本提醒、贊助連結 |
 | `welcome.html/js` | 設定引導頁（首次安裝/更新自動開啟）：① 自動啟動 ② 釘選 ③ 舒適音量 ④ 無痕 ⑤ 進階 |
 | `calibrate.html/js` | **音量測試**頁：播放測試音（`sounds/` 有真實錄音就用，沒有才用合成音），讓使用者調到舒服的音量並存成目標 |
-| `options.html/js` | 進階設定：停用網站、LLM（Ollama / OpenAI 相容）、檢視學到的資料 |
+| `options.html/js` | 進階設定：停用網站、LLM（Ollama / OpenAI 相容）、檢視學到的資料、版本與更新、贊助連結 |
 | `icons/` | 16/32/48/128 PNG（用純 Python 繪製，均衡器長條圖樣） |
 | `sounds/` | 音量測試用的真實錄音（`voice.ogg` 等人聲、`game.ogg` 爆炸；找不到就用合成音）。要換成自己的錄音看 `sounds/README.md` |
-| `tests/core.test.js` | **測試腳本**（Node、零外部依賴）：`node tests/core.test.js`。覆蓋響度計算、學習權重與限幅、目標響度推算、場景防抖動、漸變數學 |
+| `tests/core.test.js` | **測試腳本**（Node、零外部依賴）：`node tests/core.test.js`。覆蓋響度計算、學習權重與限幅、目標響度推算、場景防抖動、漸變數學、版本比較 |
 | `tests/sound-check.js` | 音量測試三個合成音的健全性檢查：`node tests/sound-check.js`（零外部依賴，直接從 `calibrate.js` 抽 `genSpeech/genMusic/genAction` 來跑）。輸出峰值／RMS／波峰因數／DC／過零率／諧波性／頻譜質心／近似 LUFS，並把 WAV 寫到 `%TEMP%` 方便試聽 |
 
 ## 音訊處理（content.js）
@@ -82,10 +82,13 @@
 ## 儲存結構（`chrome.storage.local`）
 ```
 settings: { disabledHosts[], siteScene{host:scene}, guard(bool,預設開), learn(bool,預設開),
-            llm{enabled,provider,endpoint,model,apiKey}, target{mode:'manual'|'auto', base, rel{music,action}, at} }
+            updateCheck(bool,預設開), llm{enabled,provider,endpoint,model,apiKey},
+            target{mode:'manual'|'auto', base, rel{music,action}, at} }
 model:    { v:2, g, s{}, p{}, h{}, hs{}, n, seedN, seedG(舊), base{host:{xs[],v,frozen}}, bias{host},
             biasN{host}, vm{key:{c,d}} }
 setup:    { autoplay(true|false|undefined), ts, force, dismissed, welcomed, toastAt }
+update:   { latest, url, name, notes, publishedAt, checkedAt, lastTryAt, error, skipped }
+          // latest 是 Release 的 tag；skipped 是使用者按「稍後」的版本（同版本不再提醒）
 llmCache: { "host|title|channel": scene }
 ```
 舊的 `prefs` 鍵已廢棄。
@@ -94,6 +97,7 @@ llmCache: { "host|title|channel": scene }
 - content → background：`classify`、`autoplayState {ok}`、`needSetup`、`openSetup {step}`、`dismissDetup`（實際為 `dismissSetup`）
 - popup → content（`tabs.sendMessage`，只有有影音的 frame 會回應）：`status`、`nudge {db}`
 - popup/welcome → background：`openSetup`、`checkAutoplay`、`dismissSetup`
+- popup/options → background：`checkUpdate {force}`（回傳快取的 `update` 物件；`force` 供「立即檢查」按鈕使用）
 - background → content（frameId 0）：`showSetupToast`
 
 ### `status` 回傳欄位（全部 additive；既有欄位的名稱與語意都不變）
@@ -125,6 +129,12 @@ llmCache: { "host|title|channel": scene }
 - **`chrome://flags/#autoplay-policy` 已在 Chrome 早期版本移除**，`navigator.getAutoplayPolicy` 在 Chrome 158 **不存在**（已實測）。唯一的全自動解法是啟動參數 `--autoplay-policy=no-user-gesture-required`（或企業原則，未驗證是否涵蓋 AudioContext）。
 - 引導頁提供「一鍵腳本」（`.bat`，只在 Chrome 捷徑加參數）與手動步驟；「立即檢測」會由 background 開一個 `example.com` 背景分頁，content script 在 `setup.force` 時實際探測並回報，隨後關閉分頁。
 - 作者的電腦：工作列的 Chrome 捷徑已加參數；開始功能表那個需要系統管理員權限，**沒改**。瀏覽器自動化工具（browse）無法開 `chrome://` 頁面。
+
+## 版本更新通知（只提醒，不自動更新／下載）
+- `manifest.json` **沒有 `update_url`**：Chrome 不會自動更新這個未封裝擴充功能，也不會自動下載任何東西。這裡只查 GitHub Releases 的 `releases/latest`（`Sid-1996/auto-loudness`），用 `core.js` 的 `compareVersions`／`isNewerVersion` 比較 `tag_name` 與 `chrome.runtime.getManifest().version`。
+- 檢查時機：安裝／更新後、瀏覽器啟動、`chrome.alarms` 每 12 小時、開啟彈窗或設定頁。自動檢查最多每 12 小時一次（`UPDATE_CHECK_MIN_MS`）；手動「立即檢查」不受限。`settings.updateCheck === false` 可關閉自動檢查。
+- 結果存在 `update`：有新版本時工具列徽章顯示藍色「↑」（設定未完成的橘色「!」優先），彈窗頂端顯示新版本與 Release 連結。按「稍後」會記在 `update.skipped`，同一版本不再提醒。
+- **不要**加 `update_url`、自動下載 ZIP 或自動覆寫檔案：使用者明確要求「不自動更新自動下載，讓使用者自己處理」。贊助連結（ECPAY／PayPal）在彈窗與選項頁底部，只是開啟網頁，不涉及任何上傳。
 
 ## 已知限制 / 風險
 - **B站 已用真實瀏覽器實測**（2026-12-16：播放、校準、同分頁換片、B站 內建響度正規化衝突）。仍未實測：YouTube、鎖定準確度、護欄是否過早/過晚、音量測試的合成音是否貼近真實影片。

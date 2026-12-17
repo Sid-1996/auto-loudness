@@ -54,6 +54,12 @@
               border: 1px solid var(--line-2); border-radius: var(--r-md); box-shadow: var(--shadow-2); margin-top: var(--s-4); }
   .save-bar .msg { flex: 1; font-size: var(--f-sm); color: var(--ok); }
   .tag-note { display: inline-block; font-size: var(--f-xs); color: var(--muted); border: 1px solid var(--line); border-radius: var(--r-pill); padding: 1px 8px; }
+
+  /* 贊助 */
+  .sponsor-foot { margin: var(--s-5) 0 var(--s-3); text-align: center; color: var(--muted); font-size: var(--f-sm); }
+  .sponsor-foot .btn-row { justify-content: center; margin-top: var(--s-2); }
+  .sponsor-foot a { color: var(--accent); }
+  .sponsor-foot a.btn { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; }
 </style>
 </head>
 <body>
@@ -152,12 +158,39 @@
     </div>
   </section>
 
+  <!-- ⑥ 版本與更新 -->
+  <section class="section">
+    <div class="section-head"><span class="section-no">6</span><div class="section-title">版本與更新</div></div>
+    <p class="section-desc inline">本擴充功能不會自動更新，也不會自動下載任何東西。有新版本時只會提醒你，更新由你自己決定。</p>
+    <div class="card">
+      <div class="inline-note" id="verNow"></div>
+      <div class="inline-note" id="verLatest"></div>
+      <div class="radio-line" style="margin:var(--s-3) 0">
+        <label><input type="checkbox" id="updateOn"> 自動檢查新版本（只提醒，不下載）</label>
+      </div>
+      <div class="btn-row">
+        <button class="btn" id="checkUpdate">立即檢查</button>
+        <button class="btn" id="openRelease">開啟 Release 頁面</button>
+      </div>
+      <div class="hint" id="updateMsg"></div>
+    </div>
+  </section>
+
   <div class="save-bar">
     <span class="msg" id="msg" aria-live="polite"></span>
     <button class="btn btn--primary" id="save">儲存設定</button>
   </div>
+
+  <footer class="sponsor-foot">
+    <div>作者：<a href="https://github.com/Sid-1996" target="_blank" rel="noopener">Sid-1996</a>（Sid）。如果這套工具對你有幫助，歡迎小額贊助支持後續開發。</div>
+    <div class="btn-row">
+      <a class="btn" href="https://p.ecpay.com.tw/E0E3A" target="_blank" rel="noopener">ECPAY 贊助</a>
+      <a class="btn" href="https://www.paypal.com/ncp/payment/GJS4D5VTSVWG4" target="_blank" rel="noopener">PayPal 贊助</a>
+    </div>
+  </footer>
 </main>
 <script src="ui.js"></script>
+<script src="core.js"></script>
 <script src="options.js"></script>
 </body>
 </html>
