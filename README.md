@@ -14,7 +14,7 @@
 
 </div>
 
-![Auto Loudness 工具列彈窗（深色模式）：即時響度、目標、增益與學習進度](preview/popup-dark.png)
+[![Auto Loudness 工具列彈窗（深色模式）：即時響度、目標、增益與學習進度](preview/popup-dark.png)](preview/popup-dark.png)
 
 ## 為什麼需要
 

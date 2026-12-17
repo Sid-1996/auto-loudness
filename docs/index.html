@@ -100,6 +100,14 @@
   footer{border-top:1px solid var(--line);padding:32px 0 48px;color:var(--dim);font-size:14px}
   footer .wrap{display:flex;flex-wrap:wrap;gap:18px;align-items:center}
   footer nav{margin-left:auto;display:flex;gap:18px;flex-wrap:wrap}
+
+  /* 圖片放大檢視：點縮圖開啟原尺寸，背景捲動、Esc 或點空白處關閉 */
+  main img{cursor:zoom-in}
+  #lb{position:fixed;inset:0;z-index:40;display:none;overflow:auto;background:rgba(6,9,15,.92);backdrop-filter:blur(3px)}
+  #lb.open{display:block}
+  #lb img{display:block;margin:52px auto;max-width:94vw;height:auto;border-radius:10px;box-shadow:0 30px 90px rgba(0,0,0,.6);background:#fff;cursor:default}
+  #lb .lb-close{position:fixed;top:12px;right:16px;width:38px;height:38px;border-radius:10px;border:0;background:rgba(255,255,255,.12);color:#e8edf7;font-size:22px;line-height:1;cursor:pointer}
+  #lb .lb-close:hover{background:rgba(255,255,255,.22)}
 </style>
 </head>
 <body>
@@ -179,7 +187,7 @@
 <section id="shots">
   <div class="wrap">
     <h2>畫面</h2>
-    <p class="sub">深色／淺色皆支援，所有頁面共用同一套設計系統。</p>
+    <p class="sub">深色／淺色皆支援，所有頁面共用同一套設計系統。點圖片可放大檢視。</p>
     <div class="shots">
       <div class="shot"><img src="assets/calibrate-dark.png" alt="音量測試頁：播放測試音並儲存舒適音量" loading="lazy"><span>音量測試：找出你的舒適音量</span></div>
       <div class="shot"><img src="assets/welcome-dark.png" alt="首次安裝引導頁：自動啟動、釘選、舒適音量、無痕" loading="lazy"><span>引導頁：一次設定好</span></div>
@@ -214,5 +222,32 @@
     </nav>
   </div>
 </footer>
+
+<div id="lb" role="dialog" aria-modal="true" aria-label="放大檢視圖片">
+  <button class="lb-close" aria-label="關閉">×</button>
+  <img alt="">
+</div>
+<script>
+  (() => {
+    const lb = document.getElementById('lb'), big = lb.querySelector('img');
+    const close = () => {
+      lb.classList.remove('open');
+      big.removeAttribute('src');
+      document.documentElement.style.overflow = '';
+    };
+    for (const im of document.querySelectorAll('main img')) {
+      im.addEventListener('click', () => {
+        big.src = im.currentSrc || im.src;
+        big.alt = im.alt;
+        lb.classList.add('open');
+        lb.scrollTop = 0;
+        document.documentElement.style.overflow = 'hidden';
+      });
+    }
+    lb.addEventListener('click', e => { if (e.target !== big && !e.target.closest('.lb-close')) close(); });
+    lb.querySelector('.lb-close').addEventListener('click', close);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && lb.classList.contains('open')) close(); });
+  })();
+</script>
 </body>
 </html>
