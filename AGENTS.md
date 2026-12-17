@@ -19,17 +19,17 @@
 |---|---|
 | `manifest.json` | MV3；權限只有 `storage` + `alarms` + `<all_urls>`（`alarms` 用於定期檢查新版本；沒有 `update_url`，Chrome 不會自動更新）；兩個 content script：`mainworld.js`（`world:"MAIN"`，先跑）與 `core.js`+`content.js`（隔離世界），皆 `document_start`、`all_frames` |
 | `mainworld.js` | **MAIN world 相容補丁**：攔截 `AudioContext.prototype.createMediaElementSource`，元素已被接走時回傳同 context 的**靜音替代節點**（gain 0），避免網站自己的音訊程式擲例外而卡死播放器 |
-| `core.js` | **純邏輯核心**（無瀏覽器 API）：響度計算、學習權重、目標響度、場景評分與防抖動、漸變數學、版本比較（`compareVersions`/`isNewerVersion`）、輸出裝置設定檔（`DEVICES`/`deviceOf`/`targetForDevice`/`modelForDevice`/`deviceModelRef`/`resolveTargetForDevice`）。瀏覽器掛在 `globalThis.ALCore`，Node 用 `require` 取用 |
-| `content.js` | **核心**，單一 IIFE（約 1050 行）：量測、校準、學習、場景辨識、接管媒體元素、`devicechange` 偵測與一鍵切換提醒、彈窗/提醒訊息；純邏輯一律取用 `core.js` |
+| `core.js` | **純邏輯核心**（無瀏覽器 API）：響度計算（`gatedLufs` 給護欄、`medianLufs` 給校準用）、學習權重、目標響度、增益公式（`targetGain`／校準用的 `calGain`）、場景評分與防抖動、漸變數學、版本比較（`compareVersions`/`isNewerVersion`）、輸出裝置設定檔（`DEVICES`/`deviceOf`/`targetForDevice`/`modelForDevice`/`deviceModelRef`/`resolveTargetForDevice`）、換片看門狗用的網址鍵（`pageKey`）與播放頁判斷（`isWatchUrl`）。瀏覽器掛在 `globalThis.ALCore`，Node 用 `require` 取用 |
+| `content.js` | **核心**，單一 IIFE（約 1200 行）：量測、校準、學習、場景辨識、接管媒體元素、`devicechange` 偵測與一鍵切換提醒、換片看門狗、彈窗/提醒訊息；純邏輯一律取用 `core.js` |
 | `background.js` | service worker：選用的 LLM 場景分類、安裝引導、工具列徽章、自動播放檢測、版本更新檢查（只提醒，不自動更新／下載） |
 | `ui.css` / `ui.js` | **共用設計系統**：色彩/圓角/間距/字階/狀態色 token、深色淺色、四個頁面共用；含刻度尺、增益條、進度條的繪製工具 |
-| `popup.html/js` | 工具列彈窗：即時狀態、這支太大聲/太小聲、**現在用什麼聽（喇叭／耳機）**、網站開關、場景固定、護欄開關、重設、新版本提醒、贊助連結 |
+| `popup.html/js` | 工具列彈窗：即時狀態、**「為什麼是這個音量？」目標分解**、這支太大聲/太小聲、**連續同方向調整→建議目標一鍵套用**、**現在用什麼聽（喇叭／耳機，再點一次可取消指定）**、網站開關、場景固定、護欄開關、重設、新版本提醒、贊助連結；明確說明未生效原因（`occupied`/`gesture`/`unsupported`/`paused`/`nomedia`） |
 | `welcome.html/js` | 設定引導頁（首次安裝/更新自動開啟）：① 自動啟動 ② 釘選 ③ 舒適音量 ④ 無痕 ⑤ 進階 |
 | `calibrate.html/js` | **音量測試**頁：播放測試音（`sounds/` 有真實錄音就用，沒有才用合成音），讓使用者調到舒服的音量並存成目標（存到目前指定的輸出裝置；頁面已載入 `core.js`） |
-| `options.html/js` | 進階設定：停用網站、場景固定、目標響度、**輸出裝置（喇叭／耳機／未指定＋提醒開關）**、LLM（Ollama / OpenAI 相容）、檢視學到的資料、版本與更新、贊助連結 |
+| `options.html/js` | 進階設定：停用網站、場景固定、目標響度（含「開啟音量測試」按鈕；目標寫入目前選定的輸出裝置，未指定時寫共用 `settings.target`）、**輸出裝置（喇叭／耳機／未指定＋提醒開關）**、LLM（Ollama / OpenAI 相容）、檢視學到的資料、版本與更新、贊助連結 |
 | `icons/` | 16/32/48/128 PNG（用純 Python 繪製，均衡器長條圖樣） |
 | `sounds/` | 音量測試用的真實錄音（`voice.ogg` 等人聲、`game.ogg` 爆炸；找不到就用合成音）。要換成自己的錄音看 `sounds/README.md` |
-| `tests/core.test.js` | **測試腳本**（Node、零外部依賴）：`node tests/core.test.js`。覆蓋響度計算、學習權重與限幅、目標響度推算、場景防抖動、漸變數學、版本比較、輸出裝置設定檔（隔離、種子、目標覆蓋） |
+| `tests/core.test.js` | **測試腳本**（Node、零外部依賴）：`node tests/core.test.js`。覆蓋響度計算、學習權重與限幅、目標響度推算、場景防抖動、漸變數學、版本比較、輸出裝置設定檔（隔離、種子、目標覆蓋）、換片看門狗網址鍵 `pageKey` 與播放頁判斷 `isWatchUrl` |
 | `tests/sound-check.js` | 音量測試三個合成音的健全性檢查：`node tests/sound-check.js`（零外部依賴，直接從 `calibrate.js` 抽 `genSpeech/genMusic/genAction` 來跑）。輸出峰值／RMS／波峰因數／DC／過零率／諧波性／頻譜質心／近似 LUFS，並把 WAV 寫到 `%TEMP%` 方便試聽 |
 
 ## 音訊處理（content.js）
@@ -37,16 +37,16 @@
 
 量測分支（不影響輸出）：`src → 雙聲道升混 GainNode(explicit 2, speakers) → highpass 38.13Hz → highshelf 1681.97Hz +4dB → ChannelSplitter → 左/右 Analyser(fft 16384)`；另有 `sAn`（fft 4096）供頻譜特徵。
 
-- **響度**：K 加權 → 每 100ms 一個區塊的均方（**左右聲道功率相加**，BS.1770 做法）→ 絕對門檻 -70 LUFS、相對門檻 -10 dB（`gatedLufs`）。區塊先除以 `v²`（網站元素音量），得到「內容本身」的響度。
+- **響度**：K 加權 → 每 100ms 一個區塊的均方（**左右聲道功率相加**，BS.1770 做法）→ 絕對門檻 -70 LUFS、相對門檻 -10 dB（`gatedLufs`，護欄用）。校準階段改用 `medianLufs`：只看有效（> -50 LUFS）區塊取中位數（dB 域），避免短促大聲塊把平均值拉高、相對門檻反而排除正片（0.5 秒片頭音效會讓 `gatedLufs` 偏差 12 dB 以上）。區塊先除以 `v²`（網站元素音量），得到「內容本身」的響度。
 - **計時**：全域 `setInterval(150ms)` 遍歷 `active` 引擎；用 `ctx.currentTime` 差補算漏掉的樣本，分頁被節流也不會漏。
 - **增益公式**：`g = clamp(O − C, −cut, +boost) − 20·log10(v0)`。`O` 是目標響度，`C` 是內容響度，`v0` 是**這支影片第一次真的有聲音時**的網站音量（固定基準；靜音期間不記，避免開聲時被當成猛調大 → 爆音）。輸出 = `O + 20·log10(v/v0)`，所以網站音量鍵是**相對調整**，不會和 AGC 對抗，也不會被換場景／重算增益時還原。`vC` 則是「已認可的目前音量」，只用來算學習用的 dB 差。
   **例外（防炸耳）**：近 1.5 秒內沒有使用者操作（pointer/key/wheel）卻發生音量變化，代表是**網站自己改的**（TikTok／抖音的自動音量、廣告）→ 直接重新定基準（`v0 = vC = v`），輸出不受影響、也不學習；只有使用者操作造成的音量變化才是「相對調整」。
 - **平順漸變**：所有增益變更都經過 `rampTo()`（`GainNode.gain.setTargetAtTime`），以時間常數往目標逼近：降增益用場景的 `tauDown`（快，怕太吵）、升增益用 `tauUp`（慢，怕突然變大聲）；一般護欄 0.6 秒、即時護欄 0.12 秒、彈窗回饋 0.25 秒。`this.gT`＝目標增益、`this.g`＝實際套用值（每 150ms 從 `gain.gain.value` 讀回）。
 - **階段**（`this.phase`）：
-  1. `calibrating`：新影片先以 0.15 秒漸變壓到 `START_DB=-9`；≥3 個區塊（0.3 秒）後給第一次估計（tc 0.25），之後小幅修正（tc 1.0）；**校準期間最多只加 `CAL_BOOST_MAX=6` dB**（片頭淡入／靜音容易被誤估成「很小聲」，猛加會炸耳）；累積 `CAL_BLOCKS=30` 個有效區塊（> -50 LUFS）後鎖定（聲音零碎時 `CAL_MAX_MS=15s` 且 ≥10 個也鎖）。鎖定時記下 `estC = Cs + bias`，並以 tc 2 秒慢速補上被上限壓住的增益。
-  2. `locked`：增益不再隨音量起伏漂移。**護欄**（`settings.guard=false` 可關，只降不升，下壓量記在 `this.gOff`，換場景不會被還原）分兩級：
-     - 即時護欄（防炸耳）：短窗約 1 秒超出目標 `GUARD_FAST_DB=7` dB → 立刻下壓（tc `GUARD_FAST_TAU=0.12` 秒）、冷卻 1.5 秒、使用者剛調音量 0.8 秒內不動作。
-     - 一般護欄：3 秒長窗超出 `GUARD_DB=9` dB → 下壓（tc `GUARD_TAU=0.6` 秒）、冷卻 5 秒、使用者剛調音量 3 秒內不動作。
+  1. `calibrating`：新影片先以 0.15 秒漸變壓到 `START_DB=-9`；≥3 個區塊（0.3 秒）後給第一次估計（tc 0.25），之後小幅修正（tc 1.0）；**校準期間內容增益最多只加 `CAL_BOOST_MAX=6` dB**（片頭淡入／靜音容易被誤估成「很小聲」，猛加會炸耳）。這個上限只限制「內容增益」（`calGain()`），網站小音量的補償 `−vTerm` 全額保留（以前直接把總增益 `min(want, 6)` 會讓低網站音量時補償被吃掉）。估計量用 `medianLufs`；累積 `CAL_BLOCKS=30` 個有效區塊（> -50 LUFS，約 3 秒）後鎖定（聲音零碎時 `CAL_MAX_MS=15s` 且 ≥10 個也鎖）；**刻意不縮短**：1 秒大聲片頭在 3 秒窗只占 1/3，中位數仍會選正片，縮到 1.8 秒就會鎖在片頭（整片偏小聲 16 dB）。鎖定時記下 `estC = Cs + bias`，以 `CAL_LOCK_TAU=1.0` 秒平滑補上被上限壓住的增益，並**清空 `this.blocks`**（避免片頭音效／爆音留在護欄滾動窗造成誤觸；副作用是 `audioFeatures()` 要再 4 秒才可用，場景音訊特徵晚一輪評估）。已知限制：≥2 秒的大聲片頭仍會主導中位數，整片偏小聲（未實作「鎖後一次性校正」，屬於需放寬「3 秒後鎖定」原則的選項）；<1 秒的片頭音效會被中位數濾掉，約 4–5 秒內到位。
+  2. `locked`：增益不再隨音量起伏漂移。**護欄**（`settings.guard=false` 可關，只降不升，下壓量記在 `this.gOff`，換場景不會被還原）分兩級；判斷式看的是實際輸出超出目標多少 `Cs + g + vTerm − O`，**不可加 `bias`**（鎖定增益已用 `estC = calC + bias` 算進去，再加會互相抵銷：`bias=-8` 時 +8 dB 突發完全不會觸發，`bias=+8` 時正常內容誤觸）；下壓量改用**目標增益 `gT`** 計算（`Cs + gT + vTerm − O`），漸變中 `g` 還沒到位才不會少壓：
+     - 即時護欄（防炸耳）：短窗約 1 秒超出目標 `GUARD_FAST_DB=7` dB → 立刻下壓 `min(overGT − 2, 12)` dB（tc `GUARD_FAST_TAU=0.12` 秒）、冷卻 1.5 秒、使用者剛調音量 0.8 秒內不動作。
+     - 一般護欄：3 秒長窗超出 `GUARD_DB=9` dB → 下壓 `overT − 3` dB（tc `GUARD_TAU=0.6` 秒）、冷卻 5 秒、使用者剛調音量 3 秒內不動作。
 - **軟限幅**：`WaveShaper` 曲線，線性到 `knee` 後以 tanh 收斂到 0.97。**不用 `DynamicsCompressorNode`**（Chrome 的自動補償增益會破壞響度校準）。
 - **場景**（`SCENES`）：`speech / action / music / short`，各有 `cut/boost`（speech 15/12、action 18/9、music 10/6、short 15/12）與 `knee`。`tauDown/tauUp/o` 欄位目前已不使用。
 - **接管條件**（`maybeHook`）：元素在播放、未靜音、`canHook`（blob/同源/有 `crossorigin` 才行，**跨來源無 CORS 會整個變靜音**）、網站未停用、且 `audioReady()`。
@@ -61,6 +61,8 @@
 - **接管競態的可見性（3.1.2）**：網站自己的音訊程式先接走元素時（`Engine` 建構擲 `InvalidStateError`），記 `skipReason='occupied'`，`status` 會回 `{skip:'occupied'}`，彈窗顯示「網站自己接管了音訊…重新整理本頁會再試一次」——不再只是「沒反應」。
 - **診斷**：任一分頁 Console 打 `__ALD()`（`content.js:1019`）可看 context 狀態與每個媒體元素的階段／增益／是否卡住；`status` 訊息新增 additive 欄位 `diag`（`content.js:1004`）。事件掛在 document 與 open shadow root（capture）；MutationObserver 排程 600ms 批次檢查。
 - **換片**：`loadedmetadata`/`emptied` → `reset()`（先 `finalize()` 舊片）；播完後重播也會 `reset()`。
+- **直播不學習（2026-12-17）**：`el.duration === Infinity` → `this.isLive = true`（`tryMem()`，另監聽 `durationchange` 重判；`reset()` 歸零）。直播音量忽大忽小（聊天、進場音效、BGM 輪播），所以 `afterLock()` 不記錄習慣基準、`finalize()` 不學 `model.bias`／不寫影片記憶（`vm` 本來就要求有限時長）；使用者的 `nudge`／音量鍵仍照常學習。`afterLock()` 的手動目標判斷改為 `targetParts(this.scene).manual`（才會正確看目前裝置的目標）。
+- **換片看門狗（2026-12-17，誤觸修正）**：SPA 網址換了但標題與影片還停在上一支（B站換片卡死那類）時的最後安全網。`history.pushState/replaceState/popstate` 與全域計時器都會呼叫 `wdArm()`／`wdCheck(now)`：用 `core.js` 的 `pageKey(href)` 比較網址（忽略 hash 與追蹤參數 `spm_id_from`/`vd_source`/`t` 等，只留路徑與 `v/bvid/p/id/list`）。**啟動條件**：換頁前有正在播放（`active` 內未暫停）的引擎、且新網址是影片播放頁（`isWatchUrl`：B站 `/video/`、`/bangumi/play/`、YouTube `/watch`、`/shorts/`、或帶 `v`/`bvid` 參數等；導到首頁／搜尋／訊息不啟動）。若 10 秒（`WD_DELAY`）內 `document.title` 沒變、沒出現新的 `currentSrc/src`、沒有新播放器在播、引擎元素還在畫面上，**且舊影片到截止前已不再前進**（每 150ms 記錄舊元素 `currentTime` 是否在動，最後 1.5 秒內有動就代表只是網址先變／播放器留在原位／迷你播放器 → 不提示）→ `showWatchdogToast()`（右下角 shadow DOM，`#__autoLoudnessWd`：「頁面好像沒有換過去」[重新整理][先不要]），**只在使用者按下才 `location.reload()`，絕不自動重載**；同一網址只提醒一次、每分鐘最多一次（`WD_GAP`）。標題變了、出現新影片來源、新播放器在播、或播放器被移除都會自動解除。只在 top frame 啟動與顯示。教訓：B站 正常換片時網址會先變、舊影片還會繼續播一段時間而標題沒馬上換，舊版只看「標題＋來源沒變 7 秒」導致幾乎每次換片都誤觸；因此必須確認舊影片真的停住。未在真實卡死情境重現驗證（單元測試驗 `pageKey`/`isWatchUrl`；手動可在頁面 pushState 到另一個影片網址但不改標題、也不換影片來觸發）。
 
 ## 目標響度怎麼算（`targetLufs(scene)`）
 `O = clamp(base + REL[scene] + offsets, −30, −8)`
@@ -80,14 +82,15 @@
 
 ## 學習（隱式 + 顯式）
 - **隱式**：網站音量改變（起始 2 秒 settle 期間忽略；停手 700ms 才結算；靜音不學）→ `learn(scene, deltaDb)`。權重 `W = {g:.30, s:.15, p:.10, h:.20, hs:.25}`，每層限 ±10；單次 ±12 限幅，超過 8 dB 只學 60%。
-- **顯式**：彈窗「這支太大聲/太小聲」→ `Engine.nudge(±2)`：立即調整當前增益並學習，**不動網站音量**。
+- **顯式**：彈窗「這支太大聲/太小聲」→ `Engine.nudge(±2)`：立即調整當前增益並學習，**不動網站音量**。`nudge` 也會累計 `volStreak`（同方向、120 秒內），和網站音量鍵共用同一套連續調整次數。
+- 彈窗的**建議目標**：`volStreak >= 3` 且非手動目標、學習開啟時，顯示「連續 N 次往大聲／小聲調 → 把目標從 X 改成 Y？」（步進 `min(3, round(N/2))`，對齊 0.5 dB，限制 −30..−8）；按「套用」是把差值當成一次 `nudge {db}` 送出（同情境 5 層權重和為 1，目標恰好移動該差值）；套用後 30 秒內不再顯示。
 - 第一次調整會把該網站的 `base` 標記 `frozen`（習慣基準不再更新）。
 - **片頭偏差**：播放時用 140 格直方圖（0.5 dB/格）被動量測整支影片；`finalize()` 時學 `model.bias[host]`（EMA，限 ±8，樣本 = 全片響度 − 鎖定時估計），下次校準先修正。至少 30 秒才算數。
 - **影片記憶**：`model.vm[videoKey()] = {c, d}`（全片響度、時長，上限 200）；時長吻合（±2 秒）且 ≥60 秒的影片重看時，在 metadata 載入後**立刻鎖定**，不用校準。`videoKey` = 主機 + 路徑 + 少數參數（`v/p/bvid/id`）。
 - **版本遷移**：`model.v` ≠ 2 時，清除 `base/bias/vm`（量測方式改為雙聲道功率相加），保留偏移。
 
 ## 場景辨識
-`metaScores`（標題/頻道/標籤的正規表達式，含簡體；網址主機判斷；`/shorts`、`/reels`、時長 < 75 秒 → short）+ 音訊特徵（人聲頻段比例、低頻比例、停頓比例、響度起伏；約 4 秒後才有）。每 5 秒評估，領先 0.6 分且連續兩次勝出才切換。可選 LLM（`background.js`，Ollama 需 `OLLAMA_ORIGINS=chrome-extension://*`）；只送主機/標題/頻道，結果快取 300 筆。`settings.siteScene[host]` 可固定場景（+100 分）。B站的 UP 主/分區選擇器（`.up-name`、`.tag-link`…）是憑記憶寫的，**未實測**。
+`metaScores`（標題/頻道/標籤的正規表達式，含簡體；網址主機判斷；`/shorts`、`/reels`、時長 < 75 秒 → short）+ 音訊特徵（人聲頻段比例、低頻比例、停頓比例、響度起伏；約 4 秒後才有）。每 5 秒評估，領先 0.6 分且連續兩次勝出才切換。可選 LLM（`background.js`，Ollama 需 `OLLAMA_ORIGINS=chrome-extension://*`）；只送主機/標題/頻道，結果快取 300 筆。`settings.siteScene[host]` 可固定場景（+100 分）。B站 選擇器 2026-12-17 用真實 Chrome 實測（`BV1XFCUzUE77`）：`#viewbox_report h1`／`h1.video-title` 標題✓、`.up-name` UP 主✓、`.tag-link`／`.video-tag-container a` 標籤✓、`meta og:description`✓。B站目前沒有實際影片簡介文字放在 `.video-desc*`（`.video-desc-container`、`.basic-desc-info` 容器存在但空的）；`.up-description` 是 UP 主簽名不是影片簡介，**不要**放進 `SEL.desc`。`SEL.desc` 仍保留舊選擇器與新容器作為後備。
 
 ## 儲存結構（`chrome.storage.local`）
 ```
@@ -109,7 +112,7 @@ llmCache: { "host|title|channel": scene }
 
 ## 訊息協定
 - content → background：`classify`、`autoplayState {ok}`、`needSetup`、`openSetup {step}`、`dismissDetup`（實際為 `dismissSetup`）
-- popup → content（`tabs.sendMessage`，只有有影音的 frame 會回應）：`status`、`nudge {db}`
+- popup → content（`tabs.sendMessage`；`tabs.sendMessage` 只回傳最先回應的 frame，所以所有 frame 都會回 `status`，但依優先序延遲：正在播的引擎立刻回 → 接管失敗（`skipReason`）60ms → 有影音但暫停 140ms → 沒有影音 260ms，避免 iframe 的 `nomedia` 和主畫面的正常狀態在彈窗輪詢時互相蓋掉而亂跳）：`status`、`nudge {db}`（只有正在播的 frame 會回 `nudge`）
 - popup/welcome → background：`openSetup`、`checkAutoplay`、`dismissSetup`
 - popup/options → background：`checkUpdate {force}`（回傳快取的 `update` 物件；`force` 供「立即檢查」按鈕使用）
 - background → content（frameId 0）：`showSetupToast`
@@ -117,11 +120,11 @@ llmCache: { "host|title|channel": scene }
 ### `status` 回傳欄位（全部 additive；既有欄位的名稱與語意都不變）
 基本狀態：`scene`(string) 目前場景、`target`(number) 目標響度 LUFS、`lufs`(number|null) 最近量到的內容響度、
 `norm`(number) 校正量、`locked`(bool) 是否鎖定、`fromMemory`(bool) 是否命中影片記憶、
-`disabled`(bool) 網站是否停用、`base`/`baseN`/`baseFrozen` 習慣基準與觀察進度、`manual`(bool) 是否手動指定目標。
+`disabled`(bool) 網站是否停用、`base`/`baseN`/`baseFrozen` 習慣基準與觀察進度、`targetBase`(number) 目標算式實際採用的基準（手動模式＝使用者指定值，自動模式＝習慣基準）、`manual`(bool) 是否手動指定目標。
 
 增益與漸變：`gain`(number) 目前實際套用的增益 dB、`gainTarget`(number) 目標增益 dB、`ramping`(bool) 是否正在漸變。
 
-學習與觀察進度：`offsets`(object) 各層偏移 `{g,s,p,h,hs,total}`、`learnN`(number) 累計次數、`learnOn`(bool)、
+學習與觀察進度：`offsets`(object) 各層偏移 `{g,s,p,h,hs,total}`、`rel`(number) 目前場景修正 dB（手動模式可被覆蓋）、`learnN`(number) 累計次數、`learnOn`(bool)、
 `calProgress`(number) 校準進度 0..1、`calBlocks`(number) 有效區塊數、`baseProgress`(number) 習慣基準觀察進度 0..1。
 
 場景判斷：`sceneConfidence`(number) 與第二名的分差、`sceneScores`(object) 各場景分數、`sceneSource`(string) forced/llm/auto、
@@ -132,7 +135,9 @@ llmCache: { "host|title|channel": scene }
 
 其他：`outputLufs`(number|null) 使用者實際聽到的響度、`memKey`(string|null) 命中的影片記憶 key、
 `memLufs`(number|null) 記住的那支影片的整片響度、`memDuration`(number|null) 該片長度秒數、
-`volStreak`(number) 同方向連續調整次數、`speed`(number) 播放速率。
+`volStreak`(number) 同方向連續調整次數、`volStreakDir`(number) 方向（+1 往大聲、−1 往小聲，0 表示沒有）、`speed`(number) 播放速率。
+彈窗的「未生效」狀態也是用 `status` 回 `{skip}` 表示，值有：`occupied`（網站先接管）、`gesture`（需要先點頁面才能啟動 context）、`unsupported`（跨來源無 CORS 等，`canHook` 失敗）、`paused`（有影音的引擎目前全部暫停／播完，或頁面有 `<video>/<audio>`）、`nomedia`（這個 frame 沒有影音）。所有 frame 都會回 `status`，但以延遲分優先序（正在播 0ms → `skipReason` 60ms → `paused` 140ms → `nomedia` 260ms），因為 `tabs.sendMessage` 只採最先回應的 frame。
+`diagSnapshot()` 另有 `watchdog: { armed, key, sentAt }`。
 輸出裝置（3.2.0）：`device`(string) 目前指定的裝置 `'default'|'speaker'|'headphone'`、`deviceChangedAt`(number) 本 frame 最近一次 `devicechange` 的時間戳（0=沒有）。上述 `learnN`/`offsets`/`base*`/`manual`/`target` 都是這台裝置的視圖。
 
 ### `nudge {db}` 的回應
@@ -179,10 +184,14 @@ llmCache: { "host|title|channel": scene }
 - 修過的 bug 與根因寫在 `docs/`（例：`docs/2026-12-16-bilibili-switch-bugfix-mainworld.md`＝3.1.1 B站 換片卡死；該資料夾的舊報告有更正註記，先看新的）。
 
 ## 可能的下一步
-- 「換片看門狗」：URL 變了但頁面沒換（標題／主影片沒更新）超過 N 秒 → 頁內一鍵「重新整理」提示，當作任何未知卡死的安全網。
-- 在 YouTube 實測並依結果調整場景規則與 B站 選擇器。
+- 已評估但**刻意不做**（需先放寬產品原則或收益太小，使用者 2026-12-17 決定只做 P0）：
+  - 護欄下壓慢速回補（爆音後 hold 3–5 秒、1–2 dB/s 慢升）：與「護欄只往下壓」原則衝突。模擬顯示中段 2 秒 +8 dB 後，無回補會永久殘留 −5.2 dB；有回補可回到 0 且不震盪。
+  - 鎖定後一次性「片頭估計錯誤」校正（正片比鎖定估計安靜 ≥7 dB 持續 0.3 秒）：與「3 秒後鎖定不再變動」原則衝突。模擬顯示可救回 2–5 秒大聲片頭的整片偏小聲，但「大聲片頭→短暫安靜段→正常正片」有誤觸風險，需再調參。
+  - `bias` 上限由 +8 放寬到 +12：只在安靜片頭型站台有幫助，且會改學習行為，先觀察。
+  - 即時護欄窗 10 → 8/6 區塊：只快 0.2–0.3 秒，收益太小。
+- 在 YouTube 實測並依結果調整場景規則與頁面選擇器。
 - 把 `Engine` 的音訊迴圈（量測→增益）也抽成可測試的部分，用假訊號驗證「鎖定後不漂移」。
 - 引導頁與設定頁在 `settings` 改變時即時更新（目前靠 `visibilitychange`）。
-- 設定頁加入音量測試的連結；測試音可考慮加入更像真人語音的素材。
+- 測試音可考慮加入更像真人語音的素材。
 - 輸出裝置：實測 `devicechange` 在 Windows 實機插拔耳機時 Chrome 158 是否每次都觸發（未實測，需真人硬體）；若未來 Chrome 開放無權限的預設輸出資訊或 `selectAudioOutput()`，可改成裝置一變就自動判定類型；多裝置（例如同時接耳機＋麥克風）時事件可能連續觸發，已用 30 秒節流。音量測試頁目前沒有「切換要測哪個裝置」的按鈕，靠彈窗事先選。
-- 音量測試頁的「儲存」會把 `settings.target`（default 時）或 `settings.device.targets[dev]` 寫入手動目標；`options.js` 的目標模式切換只動共用的 `settings.target`，若目前是耳機／喇叭且已存過自己的目標，選項頁的目標設定不會覆蓋它（刻意保留，避免一端改到另一端）。
+- 音量測試頁的「儲存」會把 `settings.target`（default 時）或 `settings.device.targets[dev]` 寫入手動目標；`options.js` 2026-12-17 起也讀寫**目前選定裝置**的目標（未指定＝共用 `settings.target`），兩邊一致。切換裝置時選項頁的欄位不會跟著重載（重新整理即可看到該裝置的目標）。

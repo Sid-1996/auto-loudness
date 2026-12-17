@@ -22,8 +22,21 @@
     const C = window.ALCore, d = C?.DEVICES?.[devChoice];
     $$('#devSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.dev === devChoice)));
     $('devNote').textContent = devChoice === 'default'
-      ? '目前：未指定（所有裝置共用同一份目標與學習）。'
-      : '目前：' + (d?.label || devChoice) + '（' + (d?.note || '') + '）。它的目標響度與學習資料和別的裝置分開；第一次切過去時會從共用資料開始。';
+      ? '目前：未指定（所有裝置共用同一份目標與學習）。下面的目標設定也會套用到「未指定」。'
+      : '目前編輯：' + (d?.label || devChoice) + '（' + (d?.note || '') + '）。它的目標響度與學習資料和別的裝置分開；第一次切過去時會從共用資料開始；下面的目標欄位跟著切換。';
+  }
+
+  // 把選定裝置的目標設定載入表單（切換裝置按鈕時也要重載，否則會把 A 裝置的數字存到 B 裝置）
+  function loadTargetInputs() {
+    const C = window.ALCore;
+    const t = C?.targetForDevice ? C.targetForDevice(settings, devChoice) : (settings.target || {});
+    const manual = t.mode === 'manual';
+    $('mode-auto').checked = !manual;
+    $('mode-manual').checked = manual;
+    $('base').value = Number.isFinite(t.base) ? t.base : -20;
+    $('relMusic').value = Number.isFinite(t.rel?.music) ? t.rel.music : 1;
+    $('relAction').value = Number.isFinite(t.rel?.action) ? t.rel.action : -2;
+    syncTargetMode();
   }
 
   /* ── 讀取 ── */
@@ -44,18 +57,10 @@
     $('apiKey').value = settings.llm.apiKey;
     $('updateOn').checked = settings.updateCheck !== false;
 
-    const t = settings.target || {};
-    const manual = t.mode === 'manual';
-    $('mode-auto').checked = !manual;
-    $('mode-manual').checked = manual;
-    $('base').value = Number.isFinite(t.base) ? t.base : -20;
-    $('relMusic').value = Number.isFinite(t.rel?.music) ? t.rel.music : 1;
-    $('relAction').value = Number.isFinite(t.rel?.action) ? t.rel.action : -2;
-    syncTargetMode();
-
     devChoice = window.ALCore?.deviceOf ? window.ALCore.deviceOf(settings) : 'default';
     $('devPrompt').checked = settings.device?.prompt !== false;
     renderDevice();
+    loadTargetInputs();
 
     renderCounts();
     renderLearn();
@@ -86,9 +91,11 @@
     const manual = $('mode-manual').checked;
     $('manualBox').style.opacity = manual ? '1' : '.45';
     $('manualBox').style.pointerEvents = manual ? 'auto' : 'none';
-    $('targetNote').textContent = manual
+    const C = window.ALCore;
+    const dev = devChoice !== 'default' ? '（套用於：' + (C?.DEVICES?.[devChoice]?.label || devChoice) + '）' : '（套用於：未指定／共用）';
+    $('targetNote').textContent = (manual
       ? '目前：手動指定。目標響度 = 基準 + 場景相對值 + 學到的偏移。'
-      : '目前：自動。會用你這個網站的習慣基準推算目標響度。';
+      : '目前：自動。會用你這個網站的習慣基準推算目標響度。') + dev;
   }
 
   function renderCounts() {
@@ -110,7 +117,7 @@
   }
   function renderLearn() {
     const C = window.ALCore;
-    const dev = C?.deviceOf ? C.deviceOf(settings) : 'default';
+    const dev = devChoice || (C?.deviceOf ? C.deviceOf(settings) : 'default');
     const m = C?.modelForDevice ? C.modelForDevice(model, dev) : (model || {});
     const body = $('learnBody');
     body.textContent = '';
@@ -159,7 +166,16 @@
     }
   });
   $$('input[name=targetMode]').forEach(r => r.addEventListener('change', syncTargetMode));
-  $$('#devSeg button').forEach(b => b.addEventListener('click', () => { devChoice = b.dataset.dev || 'default'; renderDevice(); }));
+  $$('#devSeg button').forEach(b => b.addEventListener('click', () => {
+    devChoice = b.dataset.dev || 'default';
+    renderDevice();
+    renderLearn();                                // 學習資料表也要跟著切到這個裝置
+    if (settings) loadTargetInputs();             // 目標欄位改載入這個裝置自己的設定
+  }));
+  $('openCalib').addEventListener('click', () => {
+    if (window.AL.C) chrome.tabs.create({ url: chrome.runtime.getURL('calibrate.html') });
+    else window.open('calibrate.html', '_blank');
+  });
 
   $('checkUpdate').addEventListener('click', async () => {
     const b = $('checkUpdate');
@@ -188,23 +204,28 @@
       if (m && SCENES[m[2]]) siteScene[m[1].trim().toLowerCase()] = m[2];
     }
     const manual = $('mode-manual').checked;
-    const prevTarget = cur.target || {};
-    const target = manual
-      ? { mode: 'manual', base: Number($('base').value), rel: { music: Number($('relMusic').value), action: Number($('relAction').value) }, at: Date.now() }
-      : { ...prevTarget, mode: 'auto' };
-
     // 輸出裝置：只有真的換了才更新 at（彈窗用它判斷「裝置變動後是否已確認過」）
     const prevDev = window.ALCore?.deviceOf ? window.ALCore.deviceOf(cur) : 'default';
+    const prevT = window.ALCore?.targetForDevice ? window.ALCore.targetForDevice(cur, devChoice) : (cur.target || {});
+    const target = manual
+      ? { mode: 'manual', base: Number($('base').value), rel: { music: Number($('relMusic').value), action: Number($('relAction').value) }, at: Date.now() }
+      : { ...prevT, mode: 'auto' };
+
     const device = { ...(cur.device || {}), cur: devChoice, prompt: $('devPrompt').checked };
     if (devChoice !== prevDev) device.at = Date.now();
+    // 目標寫進目前選的裝置設定檔（和音量測試頁一致）；未指定裝置就是共用目標
+    if (devChoice !== 'default') device.targets = { ...(device.targets || {}), [devChoice]: target };
 
-    // 只覆寫這個頁面負責的欄位；其餘欄位（target 以外的 guard / learn / 任何自訂欄位…）原封不動保留
-    const next = { ...cur, disabledHosts: hosts, siteScene, target, device, updateCheck: $('updateOn').checked };
+    // 只覆寫這個頁面負責的欄位；其餘欄位（target 以外的 guard / learn / 自訂欄位…）原封不動保留
+    const next = { ...cur, disabledHosts: hosts, siteScene, device, updateCheck: $('updateOn').checked };
+    if (devChoice === 'default') next.target = target;
     next.llm = { ...(cur.llm || {}), enabled: $('llmOn').checked, provider: $('provider').value,
                  endpoint: $('endpoint').value.trim(), model: $('model').value.trim(), apiKey: $('apiKey').value };
     await storeSet({ settings: next });
     settings = { ...settings, ...next };
     renderCounts();
+    renderDevice();
+    renderLearn();
     $('msg').textContent = '✓ 已儲存（已開啟的分頁請重新整理）';
     setTimeout(() => { $('msg').textContent = ''; }, 3000);
   });

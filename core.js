@@ -19,6 +19,7 @@
   const lin2db = x => 20 * Math.log10(Math.max(x, 1e-9));
   const msToLufs = ms => -0.691 + 10 * Math.log10(Math.max(ms, 1e-12));
   const ABS_GATE_MS = Math.pow(10, (-70 + 0.691) / 10); // BS.1770 絕對門檻 -70 LUFS
+  const LIVE_GATE_MS = Math.pow(10, (-50 + 0.691) / 10); // 「這區塊有聲音」門檻 -50 LUFS（校準有效區塊）
   const meanOf = a => { let s = 0; for (const x of a) s += x; return a.length ? s / a.length : 0; };
   const median = a => {
     const s = [...a].sort((x, y) => x - y), n = s.length;
@@ -38,6 +39,19 @@
     let n2 = 0, sum2 = 0;
     for (let i = start; i < blocks.length; i++) { const m = blocks[i]; if (m > ABS_GATE_MS && m > gate) { n2++; sum2 += m; } }
     return msToLufs(n2 ? sum2 / n2 : sum / n);
+  }
+
+  // 校準用的穩健估計：只看「有聲音」（>-50 LUFS）的區塊，取中位數（dB 域）。
+  // 短促的片頭音效／爆音只占少數區塊時不會主導結果（gatedLufs 以平均值當相對門檻，
+  // 會被大聲區塊拉高而把真正的正片排除）。正常語音／音樂下與 gatedLufs 幾乎一致。
+  function medianLufs(blocks, tail) {
+    const start = tail ? Math.max(0, blocks.length - tail) : 0;
+    const d = [];
+    for (let i = start; i < blocks.length; i++) { const m = blocks[i]; if (m > LIVE_GATE_MS) d.push(msToLufs(m)); }
+    if (!d.length) return null;
+    d.sort((x, y) => x - y);
+    const n = d.length;
+    return n % 2 ? d[n >> 1] : (d[n / 2 - 1] + d[n / 2]) / 2;
   }
 
   // 整支影片的被動量測：140 格直方圖（0.5 dB/格），至少 30 秒才算數
@@ -156,6 +170,12 @@
   // vTerm = 20·log10(已認可的網站音量)，輸出因此是 O + 20·log10(v/vC)（音量鍵是相對調整）
   function targetGain(O, C, S, vTerm) {
     return clamp(O - C, -S.cut, S.boost) - vTerm;
+  }
+
+  // 校準期間的增益：上限（例如 CAL_BOOST_MAX）只限制「內容增益」（O − C），
+  // 網站小音量的補償（−vTerm）要全額保留，否則低網站音量時會被誤當成猛加增益而壓掉。
+  function calGain(O, C, S, vTerm, cap) {
+    return Math.min(clamp(O - C, -S.cut, S.boost), cap) - vTerm;
   }
 
   /* ───────────── 學習 ───────────── */
@@ -368,10 +388,36 @@
 
   const isNewerVersion = (latest, current) => compareVersions(latest, current) > 0;
 
+  /* ───────────── 換片看門狗用：網址鍵 ─────────────
+     把網址化成「是不是同一支影片」的鍵：忽略 hash 與追蹤參數（spm_id_from、vd_source、t…），
+     只留路徑與影片識別參數（v/bvid/p/id/list）。看門狗用它判斷 SPA 換頁是不是真的換了內容，
+     避免網站在同一支影片上補參數時被誤判成換片。 */
+  function pageKey(href) {
+    try {
+      const u = new URL(href, 'http://x/');
+      const q = ['v', 'bvid', 'p', 'id', 'list']
+        .filter(k => u.searchParams.has(k))
+        .map(k => k + '=' + u.searchParams.get(k))
+        .join('&');
+      return u.pathname + (q ? '?' + q : '');
+    } catch { return String(href || ''); }
+  }
+
+  /* 換片看門狗用：判斷網址像不像「影片播放頁」。
+     只有播放頁 → 播放頁 的 SPA 導覽才啟動看門狗，避免從影片頁點到首頁／訊息／搜尋等
+     非影片頁時（舊播放器還留在頁面上）被誤認為「換片卡住」。 */
+  function isWatchUrl(href) {
+    try {
+      const u = new URL(href, 'http://x/');
+      if (u.searchParams.has('v') || u.searchParams.has('bvid')) return true;
+      return /\/(video|watch|shorts?|reels?|play|embed|ep|v|live)(\/|$)/i.test(u.pathname);
+    } catch { return false; }
+  }
+
   return {
-    clamp, ramp, db2lin, lin2db, msToLufs, meanOf, median, ABS_GATE_MS,
-    gatedLufs, histLufs,
-    SCENES, SCENE_KEYS, REL, DEFAULT_BASE, baseFor, offsetsFor, resolveTarget, targetGain,
+    clamp, ramp, db2lin, lin2db, msToLufs, meanOf, median, ABS_GATE_MS, LIVE_GATE_MS,
+    gatedLufs, medianLufs, histLufs,
+    SCENES, SCENE_KEYS, REL, DEFAULT_BASE, baseFor, offsetsFor, resolveTarget, targetGain, calGain,
     DEVICES, DEVICE_KEYS, deviceOf, targetForDevice, settingsForDevice,
     modelForDevice, seedDeviceModel, deviceModelRef, resolveTargetForDevice,
     LEARN_W, LEARN_CLAMP, LEARN_MAX, LEARN_BIG, LEARN_HUGE,
@@ -379,7 +425,7 @@
     RX, HOST, PATH_RULES, argmax, sceneScores,
     SWITCH_MARGIN, SWITCH_MARGIN_FRESH, SWITCH_GAP, SWITCH_FRESH, SWITCH_CONFIRM, pickScene,
     rampStep, gainTau,
-    parseVersion, compareVersions, isNewerVersion,
+    parseVersion, compareVersions, isNewerVersion, pageKey, isWatchUrl,
     BIAS_CONF_SAMPLES, biasConfidence, SWITCH_REASON_TEXT, switchReasonText
   };
 });

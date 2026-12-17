@@ -12,14 +12,15 @@ const path = require('node:path');
 const Core = require(path.join(__dirname, '..', 'core.js'));
 
 const {
-  db2lin, lin2db, msToLufs, gatedLufs, histLufs, SCENES,
+  db2lin, lin2db, msToLufs, gatedLufs, medianLufs, histLufs, SCENES,
   normalizeDelta, streakFactor, applyLearn, biasUpdate, offsetsFor, resolveTarget,
-  targetGain, sceneScores, argmax, pickScene, rampStep, gainTau, REL, DEFAULT_BASE,
-  biasConfidence, switchReasonText, compareVersions, isNewerVersion
+  targetGain, calGain, sceneScores, argmax, pickScene, rampStep, gainTau, REL, DEFAULT_BASE,
+  biasConfidence, switchReasonText, compareVersions, isNewerVersion, pageKey, isWatchUrl
 } = Core;
 
 let pass = 0, fail = 0;
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
+const msOf = L => Math.pow(10, (L + 0.691) / 10);
 
 function group(name) { console.log('\n' + name); }
 function test(name, fn) {
@@ -62,6 +63,32 @@ test('gatedLufs：tail 只計最後 N 個區塊，且與先 slice 再算完全�
   assert.equal(gatedLufs([0.01], 5), gatedLufs([0.01]));   // tail 超過長度也不出錯
 });
 
+test('medianLufs：沒有有效區塊時回傳 null', () => {
+  assert.equal(medianLufs([]), null);
+  assert.equal(medianLufs([0, 1e-9, msOf(-52)]), null); // 低於 -50 LUFS 不算「有聲音」
+});
+
+test('medianLufs：正常內容得到區塊中位數（停頓不影響）', () => {
+  const blocks = [0, 0, ...Array(10).fill(msOf(-20)), ...Array(10).fill(msOf(-18))];
+  assert.ok(near(medianLufs(blocks), -19, 0.05), 'got ' + medianLufs(blocks)); // 偶數取中間兩個的 dB 平均
+  assert.ok(near(medianLufs([msOf(-20), msOf(-20)]), -20, 1e-9));
+});
+
+test('medianLufs：短促大聲片段不會主導結果（抗片頭爆音）', () => {
+  // 3 秒校準窗：0.5 秒 -8 dB 音效 + 2.5 秒 -24 dB 正片
+  const blocks = [...Array(5).fill(msOf(-8)), ...Array(25).fill(msOf(-24))];
+  const med = medianLufs(blocks);
+  assert.ok(near(med, -24, 0.05), 'median got ' + med);
+  assert.ok(gatedLufs(blocks) > med + 5, 'gatedLufs 會被大聲區塊拉高：' + gatedLufs(blocks));
+});
+
+test('medianLufs：tail 只計最後 N 個區塊，且與先 slice 再算完全相同', () => {
+  const blocks = [msOf(-8), msOf(-10), msOf(-24), msOf(-24), msOf(-24)];
+  assert.ok(near(medianLufs(blocks, 3), medianLufs(blocks.slice(-3)), 1e-9));
+  assert.equal(medianLufs(blocks, 0), medianLufs(blocks));
+  assert.equal(medianLufs([msOf(-20)], 5), medianLufs([msOf(-20)]));
+});
+
 test('histLufs：不到 30 秒不算數', () => {
   const h = new Uint32Array(140);
   h[100] = 299;
@@ -87,6 +114,16 @@ test('targetGain：把內容音量搬到目標，並扣掉網站音量', () => {
   assert.ok(near(targetGain(-16, -20, S, -6), 10));      // 網站音量小一截，要加回最大增益
   assert.ok(near(targetGain(-16, -40, S, 0), 12));       // 增益上限 +12
   assert.ok(near(targetGain(-16, 0, S, 0), -15));        // 衰減下限 -15
+});
+
+test('calGain：校準上限只限制內容增益，網站小音量補償全額保留', () => {
+  const S = SCENES.speech;
+  assert.ok(near(calGain(-16, -20, S, 0, 6), 4));        // 內容只要 +4，未觸及上限
+  assert.ok(near(calGain(-16, -28, S, 0, 6), 6));        // 內容本該 +12，校準期只給 +6
+  assert.ok(near(calGain(-16, -28, S, -6, 6), 12));      // 網站音量 -6 dB：+6 再加回 +6
+  assert.ok(near(calGain(-16, -28, S, -14, 6), 20));     // v=0.2：+6 再加回 +14（舊版會被壓成 +6）
+  assert.ok(near(calGain(-16, 0, S, 0, 6), -15));        // 衰減下限不受上限影響
+  assert.ok(near(calGain(-16, -20, S, -6, 99), targetGain(-16, -20, S, -6))); // 上限夠大時與 targetGain 相同
 });
 
 /* ───────────── 二、學習權重與限幅 ───────────── */
@@ -496,6 +533,44 @@ test('settingsForDevice：不改變原 settings，只換 target', () => {
   assert.equal(v.target.base, -22);
   assert.equal(v.learn, true);
   assert.equal(settings.target.base, undefined);
+});
+
+/* ───────────── 換片看門狗：網址鍵 ───────────── */
+group('換片看門狗：網址鍵');
+
+test('pageKey：忽略 hash 與追蹤參數，只留影片識別', () => {
+  assert.equal(pageKey('https://www.bilibili.com/video/BV1x/?spm_id_from=333.788&vd_source=abc#reply'),
+    '/video/BV1x/');
+  assert.equal(pageKey('https://www.bilibili.com/video/BV1x/?p=2&t=30'), '/video/BV1x/?p=2');
+  assert.equal(pageKey('https://www.youtube.com/watch?v=abc&list=PL1&t=42s&index=3'),
+    '/watch?v=abc&list=PL1');
+});
+
+test('pageKey：同一支影片補參數不變，換影片才變', () => {
+  assert.equal(pageKey('https://www.bilibili.com/video/BV1x/?spm_id_from=1'),
+    pageKey('https://www.bilibili.com/video/BV1x/?vd_source=zzz'));
+  assert.notEqual(pageKey('https://www.bilibili.com/video/BV1x/'), pageKey('https://www.bilibili.com/video/BV1y/'));
+  assert.notEqual(pageKey('https://www.youtube.com/watch?v=abc'), pageKey('https://www.youtube.com/watch?v=def'));
+  assert.notEqual(pageKey('/shorts/a'), pageKey('/shorts/b'));
+});
+
+test('pageKey：相對網址與怪異輸入不會丟例外', () => {
+  assert.equal(pageKey('/video/BV1x/?spm_id_from=1'), '/video/BV1x/');
+  assert.equal(pageKey(''), '/');
+  assert.equal(typeof pageKey(null), 'string');
+});
+
+test('isWatchUrl：只認影片播放頁，首頁／搜尋／訊息不算', () => {
+  assert.equal(isWatchUrl('https://www.bilibili.com/video/BV1x/?spm_id_from=1'), true);
+  assert.equal(isWatchUrl('https://www.bilibili.com/bangumi/play/ep123'), true);
+  assert.equal(isWatchUrl('https://www.youtube.com/watch?v=abc'), true);
+  assert.equal(isWatchUrl('https://www.youtube.com/shorts/abc'), true);
+  assert.equal(isWatchUrl('https://www.bilibili.com/'), false);
+  assert.equal(isWatchUrl('https://search.bilibili.com/all?keyword=x'), false);
+  assert.equal(isWatchUrl('https://www.youtube.com/results?search_query=x'), false);
+  assert.equal(isWatchUrl('https://www.youtube.com/feed/history'), false);
+  assert.equal(isWatchUrl(''), false);
+  assert.equal(typeof isWatchUrl(null), 'boolean');
 });
 
 /* ───────────── 結果 ───────────── */

@@ -8,10 +8,19 @@
 
   const SCENE_LABEL = { speech: '人聲／教學', music: '音樂', action: '遊戲／動作', short: '短影音' };
   const SCENE_SOURCE = { auto: '自動辨識', forced: '你已固定', llm: 'LLM 判斷' };
+  const SKIP_TITLE = {
+    unsupported: '未接管（來源不支援）',
+    gesture: '需要先點一下頁面',
+    occupied: '網站自己接管了音訊',
+    paused: '有影音，但還沒播放',
+    nomedia: '這個頁面沒有影音'
+  };
   const SKIP_TEXT = {
-    unsupported: '這個影片來源是跨網域且未授權，為避免變成靜音，已略過不處理。',
+    unsupported: '這個影片來源是跨網域且未授權，接進音訊處理會變成靜音，所以略過不處理。',
     gesture: 'Chrome 預設要先點一下頁面才能開始處理音訊。花 30 秒設定一次，以後就全自動。',
-    occupied: '這個網站自己接管了音訊（例如 B站 內建的響度正規化），這支影片無法套用本擴充。重新整理本頁會再試一次，通常就能取得優先權。'
+    occupied: '網站自己的音訊程式（例如 B站 內建的響度正規化）先接走了這個播放器（或與它同時初始化），這支影片無法套用本擴充。重新整理本頁會再試一次，通常就能取得優先權。',
+    paused: '播放器已被接管，但影片目前是暫停的。按播放後就會開始校準音量（約 3 秒）。',
+    nomedia: '這個頁面目前找不到可以處理的影音；開始播放後會自動接管。若剛安裝或剛更新擴充功能，請先重新整理本分頁。'
   };
   const COMFORT = [-26, -18];          // 舒適區（LUFS）
   const RULER = { min: -40, max: -6 };
@@ -72,8 +81,8 @@
     $('devNote').textContent = changed
       ? '偵測到輸出裝置剛變動 — 現在是哪一個？點一下就會切換並分開記住。'
       : dev === 'default'
-        ? '尚未指定（共用同一份目標與學習）。耳機、喇叭分別點一次就會各記各的；換裝置時會提醒你。'
-        : '目前：' + (d?.label || dev) + '（' + (d?.note || '') + '）。兩者各自的目標與學習互不影響。';
+        ? '尚未指定（共用同一份目標與學習）。耳機、喇叭分別點一次就會各記各的；再點一次亮著的按鈕可取消指定。'
+        : '目前：' + (d?.label || dev) + '（' + (d?.note || '') + '）。兩者各自的目標與學習互不影響；再點一次可取消指定。';
   }
 
   /* ── 學習觀察進度 ── */
@@ -184,16 +193,25 @@
     const { setup = {} } = await storeGet('setup');
     const needSetup = setup.autoplay === false && !setup.dismissed;
     $('fixAuto').hidden = !needSetup;
-    if (isDisabled()) { setState('', '此網站已停用', '音量維持原樣，不做任何調整。', 'idle', '停用中'); return; }
+    if (isDisabled()) {
+      $('suggest').hidden = true;
+      setState('', '此網站已停用', '音量維持原樣，不做任何調整。', 'idle', '停用中');
+      return;
+    }
 
     let res;
     try { res = await chrome.tabs.sendMessage(tab.id, { type: 'status' }); } catch { res = undefined; }
-    if (!res) { setState('', '尚未偵測到影音', '開始播放後會自動接管；若剛安裝，請先重新整理此分頁。', 'idle', '待播放'); return; }
+    if (!res) {
+      $('suggest').hidden = true;
+      setState('', '尚未偵測到影音', '開始播放後會自動接管；若剛安裝，請先重新整理此分頁。', 'idle', '待播放');
+      return;
+    }
     if (res.skip) {
-      const title = res.skip === 'occupied' ? '網站自己接管了音訊'
-        : res.skip === 'gesture' ? '需要先點一下頁面' : '未接管';
-      setState('warn', title, SKIP_TEXT[res.skip] || '', 'warn', '未接管');
-      if (res.skip === 'gesture') $('fixAuto').hidden = false;
+      $('suggest').hidden = true;
+      const k = res.skip;
+      const warn = k === 'occupied' || k === 'gesture' || k === 'unsupported';
+      setState(warn ? 'warn' : '', SKIP_TITLE[k] || '尚未接管', SKIP_TEXT[k] || '', warn ? 'warn' : 'idle', warn ? '未接管' : '待播放');
+      if (k === 'gesture') $('fixAuto').hidden = false;
       return;
     }
     renderStatus(res);
@@ -266,15 +284,86 @@
     } else $('guardNote').textContent = '';
 
     renderLearned(scene, res);
+    renderWhy(res, scene);
+    renderSuggest(res, target);
+  }
+
+  /* ── 為什麼是這個音量？（把目標算式攤開，透明化）── */
+  function renderWhy(res, scene) {
+    const box = $('whyBox');
+    if (!box) return;
+    const target = isNum(res.target) ? res.target : null;
+    if (target == null) { box.textContent = ''; return; }
+    const label = SCENE_LABEL[scene] || scene;
+    // 手動模式的 res.base 仍是「習慣基準」（舊欄位語意不變），算式要用 targetBase
+    const usedBase = isNum(res.targetBase) ? res.targetBase : (isNum(res.base) ? res.base : 0);
+    const parts = [];
+    if (res.manual) {
+      parts.push('基準 ' + fmt(usedBase) + '（你在音量測試／進階設定手動指定）');
+    } else if (res.baseN >= 3) {
+      parts.push('基準 ' + fmt(usedBase) + '（你的習慣' + (res.baseFrozen ? '，已定案' : '，觀察中 ' + res.baseN + '/6') + '）');
+    } else {
+      parts.push('基準 ' + fmt(usedBase) + '（預設值，正在觀察你的習慣 ' + (res.baseN || 0) + '/3）');
+    }
+    const rel = isNum(res.rel) ? res.rel : 0;
+    parts.push('場景修正 ' + signed(rel) + '（' + label + '）');
+    const o = res.offsets || {};
+    const total = isNum(o.total) ? o.total : 0;
+    if (total) {
+      const bits = [];
+      if (o.g) bits.push('全站 ' + signed(o.g));
+      if (o.s) bits.push('場景 ' + signed(o.s));
+      if (o.p) bits.push('時段 ' + signed(o.p));
+      if (o.h) bits.push('此網站 ' + signed(o.h));
+      if (o.hs) bits.push('網站×場景 ' + signed(o.hs));
+      parts.push('學習偏移 ' + signed(total) + '（' + bits.join('、') + '）');
+    } else {
+      parts.push('學習偏移 0');
+    }
+    const raw = usedBase + rel + total;
+    const clamped = raw < -30 - 0.05 || raw > -8 + 0.05;
+    box.textContent = '';
+    box.append(
+      el('div', { class: 'why-eq', text: parts.join(' ＋ ') }),
+      el('div', { class: 'why-total',
+        text: '＝ ' + fmt(target) + ' LUFS' +
+          (clamped ? '（合計 ' + fmt(raw) + '，超出範圍已限制在 −30 ～ −8）' : '') +
+          (res.learnOn === false ? '；學習已關閉，偏移固定為 0' : '') })
+    );
+  }
+
+  /* ── 連續同方向調整 → 建議目標（一鍵套用）── */
+  let lastSuggestDb = 0, suggestDoneUntil = 0;
+  function renderSuggest(res, target) {
+    const box = $('suggest');
+    const streak = res?.volStreak || 0, dir = res?.volStreakDir || 0;
+    const learnOn = res && res.learnOn === false ? false : settings.learn !== false;
+    if (!(streak >= 3) || !dir || res.manual || !learnOn || !isNum(target) || Date.now() < suggestDoneUntil) {
+      box.hidden = true; lastSuggestDb = 0; return;
+    }
+    // 連續 3～5 次 → 建議 ±2 dB；6 次以上 → 最多 ±3 dB；對齊到 0.5 dB
+    const step = Math.min(3, Math.max(1, Math.round(streak / 2)));
+    const want = Math.round((target + dir * step) * 2) / 2;
+    const next = clamp(want, -30, -8);
+    const db = Math.round((next - target) * 2) / 2;
+    if (Math.abs(db) < 0.5) { box.hidden = true; lastSuggestDb = 0; return; }
+    lastSuggestDb = db;
+    const C = window.ALCore;
+    const dev = C?.deviceOf ? C.deviceOf(settings) : 'default';
+    const devLabel = dev !== 'default' ? (C?.DEVICES?.[dev]?.label || '') + '的' : '';
+    $('suggestText').textContent = '你連續 ' + streak + ' 次往' + (dir > 0 ? '大聲' : '小聲') +
+      '的方向調。要把' + devLabel + '目標從 ' + fmt(target) + ' 改成 ' + fmt(next) + ' LUFS 嗎？';
+    box.hidden = false;
   }
 
   /* ── 沒有 chrome.* 時的預覽模式（僅供用瀏覽器檢視版面）── */
   function renderPreview() {
     const res = {
       scene: 'speech', target: -18, lufs: -22.4, gain: 2.1, norm: 4.4, locked: true, fromMemory: false,
-      base: -18, baseN: 2, baseFrozen: false, manual: false,
+      base: -18, baseN: 2, baseFrozen: false, manual: false, rel: -2,
       offsets: { g: 0.6, s: 1.2, p: 0, h: 0.9, hs: 0.4, total: 3.1 },
       learnN: 7, learnOn: true, calProgress: 1, baseProgress: 0.33,
+      volStreak: 3, volStreakDir: 1,
       sceneConfidence: 1.2, sceneSource: 'auto', sceneSignals: ['標題含「教學」', '語音頻段比例高'],
       guard: { enabled: true, cooldownMs: 0, lastAt: null, offset: 0 }
     };
@@ -328,7 +417,10 @@
     }));
 
     $$('#devSeg button').forEach(b => b.addEventListener('click', async () => {
-      await saveSettings(s => { s.device = { ...(s.device || {}), cur: b.dataset.dev, at: Date.now() }; });
+      // 再點一次目前亮著的裝置 → 回到「未指定（共用）」
+      const cur = window.ALCore?.deviceOf ? window.ALCore.deviceOf(settings) : 'default';
+      const next = cur === b.dataset.dev ? 'default' : b.dataset.dev;
+      await saveSettings(s => { s.device = { ...(s.device || {}), cur: next, at: Date.now() }; });
       renderDevice();
       setTimeout(poll, 300);
     }));
@@ -365,10 +457,26 @@
     const nudge = db => async () => {
       if (!window.AL.C) return;
       try { await chrome.tabs.sendMessage(tab.id, { type: 'nudge', db }); } catch {}
-      await poll(); renderLearned();
+      await poll();   // poll → renderStatus 已用新的 status 重畫學習偏移；不要再呼叫無參數的 renderLearned()（會拿舊 model 蓋掉）
     };
     $('up').addEventListener('click', nudge(2));
     $('down').addEventListener('click', nudge(-2));
+
+    $('suggestApply').addEventListener('click', async () => {
+      if (!window.AL.C || !lastSuggestDb) return;
+      const db = lastSuggestDb;
+      try { await chrome.tabs.sendMessage(tab.id, { type: 'nudge', db }); } catch {}
+      suggestDoneUntil = Date.now() + 30000;    // 剛套用完先不再跳建議
+      $('suggest').hidden = true;
+      await poll();
+    });
+
+    $('whyToggle').addEventListener('click', () => {
+      const box = $('whyBox');
+      box.hidden = !box.hidden;
+      $('whyToggle').setAttribute('aria-expanded', String(!box.hidden));
+      $('whyToggle').textContent = box.hidden ? '為什麼是這個音量？' : '收起說明';
+    });
 
     $('fixAutoBtn').addEventListener('click', () => {
       chrome.runtime.sendMessage({ type: 'openSetup', step: 'autoplay' }); window.close();

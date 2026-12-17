@@ -13,9 +13,9 @@
   if (!Core) { console.error('[AutoLoudness] core.js 未載入，無法運作'); return; }
   const {
     clamp, db2lin, lin2db, msToLufs, meanOf, median,
-    gatedLufs, histLufs, SCENES, REL,
-    resolveTargetForDevice, targetGain, deviceOf, deviceModelRef, modelForDevice, DEVICES, DEVICE_KEYS, applyLearn, biasUpdate,
-    argmax, sceneScores, pickScene, gainTau,
+    gatedLufs, medianLufs, histLufs, SCENES, REL,
+    resolveTargetForDevice, targetGain, calGain, deviceOf, deviceModelRef, modelForDevice, DEVICES, DEVICE_KEYS, applyLearn, biasUpdate,
+    argmax, sceneScores, pickScene, gainTau, pageKey, isWatchUrl,
     biasConfidence, switchReasonText
   } = Core;
   const vol = el => (el.muted ? 0 : el.volume);
@@ -25,7 +25,7 @@
      o: 預設目標響度(LUFS)  tauDown/tauUp: 降/升增益時間常數(秒)
      boost/cut: 最大增益/衰減(dB)  knee: 軟限幅起點(線性振幅) */
   const START_DB = -9;        // 影片一開始先壓低，等量到音量再到位（避免大聲影片一開頭就炸）
-  const CAL_BLOCKS = 30;      // 累積 3 秒有效音訊後鎖定
+  const CAL_BLOCKS = 30;      // 累積 3 秒有效音訊後鎖定（保留抗片頭干擾的餘裕：1 秒大聲片頭只占 1/3，中位數仍會選正片）
   const CAL_MAX_MS = 15000;   // 聲音很零碎時，最多 15 秒也鎖定
   const GUARD_DB = 9;         // 護欄：鎖定後整段超過目標這麼多 dB 才再壓一次
   const GUARD_TAU = 0.6;      // 護欄下壓的時間常數（秒）：平順收斂，不瞬間跳變
@@ -34,6 +34,7 @@
   const CAL_BOOST_MAX = 6;    // 校準期間最多只加這麼多 dB（片頭淡入／靜音容易被誤估成「很小聲」）
   const CAL_TAU_FIRST = 0.25; // 第一次估計：快速到位（但仍以漸變進行）
   const CAL_TAU_FINE = 1.0;   // 後續微調：慢，避免來回抽動
+  const CAL_LOCK_TAU = 1.0;   // 鎖定後補上被校準上限壓住的增益：時間常數（秒）
   const LIVE_MS = Math.pow(10, (-50 + 0.691) / 10); // -50 LUFS 對應的均方值（「這區塊有聲音」的門檻）
   const META_REFRESH = 15000; // SPA 站台多久重讀一次標題／標籤
   let lastGestureAt = -1e9;   // 最近一次使用者操作的時間（用來分辨「網站自己改音量」與「使用者調音量」）
@@ -153,7 +154,7 @@
       '.tag-link', '.video-tag-container a', '.video-tags-container a', '.firstchannel-tag',
       '.secondchannel-tag', '.tag-panel a', '[class*="tag-link"]', '[class*="video-tag"] a'
     ],
-    desc: ['.video-desc', '.desc-info-text', '.video-desc-info']
+    desc: ['.video-desc-container', '.basic-desc-info', '.video-desc', '.desc-info-text', '.video-desc-info']
   };
   const pickText = sels => {
     for (const s of sels) {
@@ -292,6 +293,7 @@
       this.hist = new Uint32Array(140); this.histN = 0;
       this.calC = null; this.estC = null; this.finalized = false; this.useBias = true;
       this.memC = undefined; this.vKey = null; this.vDur = NaN; this.memDur = null;
+      this.isLive = false;                         // 直播（duration 無限長）：不學習慣基準與片頭偏差
       this.guardReason = null; this.guardOver = 0; // 護欄觸發的原因（介面要說明為什麼被壓低）
       this.sceneSwitch = null;                     // 最近一次場景切換 {from,to,at,reason,text,signals}
       this.lastEval = performance.now();
@@ -333,6 +335,7 @@
       el.addEventListener('volumechange', () => this.onVol());
       el.addEventListener('loadedmetadata', () => this.reset());
       el.addEventListener('emptied', () => this.reset());
+      el.addEventListener('durationchange', () => this.tryMem()); // 直播 metadata 可能稍後才變 Infinity／變成有限長度
       el.addEventListener('ended', () => this.finalize());
       el.addEventListener('loadstart', () => { this.loadStartedAt = performance.now(); this.reloadTried = false; });
       el.addEventListener('playing', () => { this.playedOnce = true; this.wasPlaying = true; });
@@ -409,6 +412,7 @@
       this.v0 = vNow >= 0.02 ? this.vC : null;   // 新片一開始若靜音，等真的發出聲音再定基準
       this.hist.fill(0); this.histN = 0; this.calC = null; this.estC = null; this.useBias = true;
       this.memC = undefined; this.vKey = null; this.vDur = NaN; this.memDur = null; this.finalized = false;
+      this.isLive = false;
       this.gOff = 0;
       this.guardReason = null; this.guardOver = 0;
       this.volStreak = { dir: 0, n: 0, at: 0 };
@@ -679,7 +683,8 @@
       if (this.finalized) return;
       this.finalized = true;
       const C = this.fullLufs();
-      if (C == null || hostDisabled()) return;
+      // 直播的音量忽大忽小（聊天、進場音效、BGM 輪播），整段直方圖不等於「一支影片的響度」→ 不學
+      if (C == null || hostDisabled() || this.isLive) return;
       const host = location.hostname, key = this.vKey, dur = this.vDur, calC = this.calC, useBias = this.useBias;
       updateModel(m => {
         if (calC != null && useBias) {            // 學「這個網站的片頭估計通常偏差多少」
@@ -699,8 +704,9 @@
     tryMem() {
       const el = this.el;
       if (el.readyState < 1) return;              // 還沒載入中繼資料，稍後再試
-      if (el.duration === Infinity) { this.memC = null; return; }
+      if (el.duration === Infinity) { this.memC = null; this.memDur = null; this.isLive = true; return; }
       if (!Number.isFinite(el.duration)) return;
+      this.isLive = false;
       this.vKey = videoKey(); this.vDur = el.duration;
       const m = model.vm?.[this.vKey];
       this.memC = m && Math.abs(m.d - el.duration) < 2 ? m.c : null;
@@ -708,7 +714,9 @@
       if (this.memC != null) this.control(performance.now());
     }
     afterLock(Cest) {
-      if (hostDisabled() || this.v0 < 0.05 || settings.target?.mode === 'manual') return;
+      // 直播不學習慣基準；手動目標（含目前裝置自己的）也不學
+      if (hostDisabled() || this.v0 < 0.05 || this.isLive) return;
+      if (targetParts(this.scene).manual) return;
       recordBaseline(Cest + lin2db(this.v0) - (REL[this.scene] || 0));
     }
 
@@ -717,7 +725,11 @@
       if (hostDisabled() || !db) return;
       this.rampTo(this.gT + db, 0.25, true);
       this.lastVolAt = performance.now();
-      await learn(this.scene, db);
+      // 和音量鍵一樣算「同方向連續調整」，彈窗才能累積到建議目標
+      const now = performance.now(), dir = Math.sign(db), st = this.volStreak;
+      st.n = (st.dir === dir && now - st.at < 120000) ? st.n + 1 : 0;
+      st.dir = dir; st.at = now;
+      await learn(this.scene, db, st.n);
       this.refreshTarget();
     }
 
@@ -750,16 +762,19 @@
       }
 
       if (this.blocks.length < 3) return;
-      const Cs = gatedLufs(this.blocks, this.phase === 'locked' ? 30 : 40);
+      const calibrating = this.phase === 'calibrating';
+      // 校準用有效區塊的中位數（短促片頭音效／爆音不會主導結果）；鎖定後護欄仍用 gatedLufs
+      const Cs = calibrating ? medianLufs(this.blocks) : gatedLufs(this.blocks, 30);
       if (Cs == null || Cs < -55) return;          // 靜音片頭：維持起始的 -9 dB，等有聲音再估計
       this.lastCs = Cs;
 
-      if (this.phase === 'calibrating') {
+      if (calibrating) {
         // 第一次估計快一點到位，之後只做小幅緩慢修正（避免來回抽動）。
-        // 校準期間最多只加 CAL_BOOST_MAX dB：片頭淡入或靜音容易被誤估成「內容很小聲」，
-        // 若照那個估計猛加音量，真正的內容一進來就會炸耳。鎖定後再慢慢補到目標。
-        const want = this.gainTargetFor(Cs + bias);
-        this.rampTo(Math.min(want, CAL_BOOST_MAX), this.firstEst ? CAL_TAU_FINE : CAL_TAU_FIRST);
+        // 校準期間內容增益最多只加 CAL_BOOST_MAX dB：片頭淡入或靜音容易被誤估成「內容很小聲」，
+        // 若照那個估計猛加音量，真正的內容一進來就會炸耳。網站小音量的補償（−vTerm）不列入上限。
+        const vTerm = lin2db(this.v0 ?? Math.max(vol(this.el), 0.05));
+        const want = calGain(this.O, Cs + bias, SCENES[this.scene], vTerm, CAL_BOOST_MAX) + this.gOff;
+        this.rampTo(want, this.firstEst ? CAL_TAU_FINE : CAL_TAU_FIRST);
         this.firstEst = true;
         // 有效音訊區塊數（-50 LUFS 以上）：純量門檻比較，不產生中間陣列
         let active = 0;
@@ -768,7 +783,9 @@
           this.phase = 'locked';
           this.calC = Cs; this.estC = Cs + bias;   // 鎖定時的內容響度估計（之後都用它重算增益）
           this.afterLock(Cs + bias);
-          this.rampTo(this.gainTargetFor(this.estC), 2.0); // 被 CAL_BOOST_MAX 壓住的補償：慢速補上（升增益本來就慢）
+          this.rampTo(this.gainTargetFor(this.estC), CAL_LOCK_TAU); // 被 CAL_BOOST_MAX 壓住的補償：平滑補上（升增益本來就慢）
+          // 清掉校準期區塊：不然片頭音效／爆音會留在護欄的滾動窗裡造成誤觸；護欄從鎖定後重新累積
+          this.blocks = [];
           log('locked', `content ${Cs.toFixed(1)} LUFS (bias ${bias.toFixed(1)}), gain ${this.gT.toFixed(1)} dB`);
         }
         return;
@@ -777,14 +794,18 @@
       // 已鎖定：增益不再隨音量起伏漂移。護欄：只往下、不往上，且有冷卻時間
       if (settings.guard === false || this.blocks.length < 10) return;
       const vTerm = lin2db(this.v0 ?? Math.max(vol(this.el), 0.05));
+      // 護欄看的是「實際輸出比目標大多少」：內容 + 實際增益 + 網站音量 − 目標。
+      // 不可再加 bias：鎖定增益已用 estC = calC + bias 計算，加進來會互相抵銷而失準。
       // ① 即時護欄（防炸耳）：短窗約 1 秒就判定，不等 3 秒長窗與 5 秒冷卻
       if (this.blocks.length >= 10 && now - this.guardAt > 1500 && now - this.lastVolAt > 800) {
         const fastCs = gatedLufs(this.blocks, 10);
         if (fastCs != null) {
-          const overF = fastCs + bias + this.g + vTerm - this.O;
+          const overF = fastCs + this.g + vTerm - this.O;
           if (overF > GUARD_FAST_DB) {
             this.guardAt = now;
-            const duck = Math.min(overF - 2, 12);
+            // 下壓量以「目標增益 gT」計算：漸變中 g 還沒到位，用 g 會少壓
+            const overGT = fastCs + this.gT + vTerm - this.O;
+            const duck = Math.max(0, Math.min(overGT - 2, 12));
             this.gOff = clamp(this.gOff - duck, -20, 0);
             this.rampTo(this.gainTargetFor(this.estC != null ? this.estC : fastCs), GUARD_FAST_TAU, true);
             this.guardOver = overF;
@@ -797,15 +818,17 @@
       // ② 一般護欄：長窗（3 秒）確認的持續偏大聲
       if (this.blocks.length < 30) return;
       if (now - this.guardAt < 5000 || now - this.lastVolAt < 3000) return;
-      const over = Cs + bias + this.g + vTerm - this.O;   // 超出目標多少（與使用者的音量調整無關）
+      const over = Cs + this.g + vTerm - this.O;   // 超出目標多少（與使用者的音量調整無關）
       if (over > GUARD_DB) {
         this.guardAt = now;
-        this.gOff = clamp(this.gOff - (over - 3), -20, 0); // 只往下壓，且不會被換場景還原
+        const overT = Cs + this.gT + vTerm - this.O; // 下壓量以目標增益計算（同上）
+        const duck = Math.max(overT - 3, 0);
+        this.gOff = clamp(this.gOff - duck, -20, 0); // 只往下壓，且不會被換場景還原
         const C = this.estC != null ? this.estC : Cs;
         this.rampTo(this.gainTargetFor(C), GUARD_TAU);
         this.guardOver = over;
-        this.guardReason = `內容比預期大聲 ${over.toFixed(1)} dB（爆音或突然變響），已下壓 ${(over - 3).toFixed(1)} dB`;
-        log('guard: lowered by', (over - 3).toFixed(1), 'dB');
+        this.guardReason = `內容比預期大聲 ${over.toFixed(1)} dB（爆音或突然變響），已下壓 ${duck.toFixed(1)} dB`;
+        log('guard: lowered by', duck.toFixed(1), 'dB');
       }
     }
   }
@@ -947,10 +970,85 @@
   let lastUrl = location.href;
   try {
     const push = history.pushState, rep = history.replaceState;
-    history.pushState = function (...a) { const r = push.apply(this, a); lastUrl = location.href; return r; };
-    history.replaceState = function (...a) { const r = rep.apply(this, a); lastUrl = location.href; return r; };
-    addEventListener('popstate', () => { lastUrl = location.href; });
+    history.pushState = function (...a) { const r = push.apply(this, a); lastUrl = location.href; wdArm(); return r; };
+    history.replaceState = function (...a) { const r = rep.apply(this, a); lastUrl = location.href; wdArm(); return r; };
+    addEventListener('popstate', () => { lastUrl = location.href; wdArm(); });
   } catch {}
+
+  /* ── 換片看門狗：SPA 網址換了，但標題與影片還停在上一支（例：B站 換片卡死）──
+     只在「影片播放頁 → 另一支影片播放頁」且當時真的有影片在播時啟動，避免導到首頁／訊息等
+     非影片頁時誤觸。10 秒內只要出現任何「頁面還活著」的跡象就解除：
+       ・標題變了　・出現新的影片來源　・播放器被拿掉　・新播放器已在播
+       ・舊影片到截止前還在前進（網站換頁但播放器留著、迷你播放器、或只是網址先變）→ 絕不吵
+     只有真的全部沒動靜（舊影片停住／被 emptied、標題與來源都沒換）才提示，且按了才重新整理。
+     每分鐘最多一次。 */
+  const WD_DELAY = 10000, WD_GAP = 60000;
+  const wdSrcs = () => {
+    const els = [...document.querySelectorAll('video,audio'), ...[...all].map(e => e.el)];
+    return new Set(els.map(m => m.currentSrc || m.src || '').filter(Boolean));
+  };
+  const wd = { key: null, at: 0, title: '', srcs: null, els: [], sentKey: null, sentAt: -Infinity };
+  function wdArm() {
+    if (window !== top) return;                  // 提示只在 top frame，子影格不用看門
+    const key = pageKey(location.href);
+    if (key === wd.key) return;                  // 同一支影片補參數：不是換片
+    const playing = [...active].filter(e => e.el.isConnected !== false && !e.el.paused && !e.el.ended);
+    wd.key = key; wd.at = 0; wd.els = [];
+    if (!playing.length || !isWatchUrl(location.href)) return; // 之前沒在播影音、或不是影片頁 → 不看門
+    wd.at = performance.now();
+    wd.title = document.title;
+    wd.srcs = wdSrcs();
+    wd.els = playing.map(e => ({ el: e.el, ct: e.el.currentTime, last: 0 })); // last：最後一次看到前進的時間
+  }
+  function wdCheck(now) {
+    if (!wd.at) return;
+    if (!isWatchUrl(location.href)) { wd.at = 0; return; }               // 不是播放頁 → 不是換片卡住
+    if (document.title !== wd.title) { wd.at = 0; return; }              // 標題換了 → 頁面有在動
+    for (const s of wdSrcs()) if (!wd.srcs.has(s)) { wd.at = 0; return; } // 新影片來源出現 → 正常換片
+    if ([...active].some(e => !wd.els.some(x => x.el === e.el) && !e.el.paused && !e.el.ended && e.el.isConnected !== false)) { wd.at = 0; return; } // 新播放器已在播 → 正常換片
+    if (![...all].some(e => e.el.isConnected !== false)) { wd.at = 0; return; } // 播放器被拿掉（換到沒影音的頁）
+    // 記錄舊影片是否還在前進（不立刻解除，等 10 秒到再判定：
+    // 截止前還在持續前進 → 播放器活得好好的（網址先變、內容稍後才換，或播放器留在原位），不要吵）
+    for (const x of wd.els) {
+      if (x.el.isConnected === false) continue;
+      if (!x.el.paused && x.el.currentTime > x.ct + 0.2) { x.ct = x.el.currentTime; x.last = now; }
+    }
+    if (now - wd.at < WD_DELAY) return;
+    wd.at = 0;
+    if (wd.els.some(x => x.last && now - x.last < 1500)) return;         // 舊影片到現在還在前進 → 沒卡住
+    if (wd.sentKey === wd.key || now - wd.sentAt < WD_GAP) return;
+    wd.sentKey = wd.key; wd.sentAt = now;
+    log('watchdog: 網址換了但頁面沒有換（' + wd.key + '）');
+    showWatchdogToast();
+  }
+  function showWatchdogToast() {
+    if (window !== top || document.getElementById('__autoLoudnessWd')) return;
+    const host = document.createElement('div');
+    host.id = '__autoLoudnessWd';
+    host.style.cssText = 'all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;';
+    const root = host.attachShadow({ mode: 'closed' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`
+      .box{box-sizing:border-box;width:300px;padding:14px 16px;border-radius:12px;background:#1f2430;color:#f4f6fb;
+           font:13px/1.5 system-ui,"Noto Sans TC",sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.35)}
+      b{display:block;font-size:14px;margin-bottom:4px}
+      p{margin:0 0 10px;color:#c9cfdd}
+      .row{display:flex;gap:6px;flex-wrap:wrap}
+      button{font:inherit;font-size:12px;border-radius:7px;border:1px solid #3a4153;background:transparent;color:inherit;padding:6px 10px;cursor:pointer}
+      button.primary{background:#2f7cf6;border-color:#2f7cf6;color:#fff}
+    `);
+    root.adoptedStyleSheets = [sheet];
+    const el = (tag, props = {}, ...kids) => { const n = document.createElement(tag); Object.assign(n, props); n.append(...kids); return n; };
+    const close = () => host.remove();
+    root.append(el('div', { className: 'box' },
+      el('b', { textContent: '頁面好像沒有換過去' }),
+      el('p', { textContent: '網址變了，但標題和影片還停在上一支 — 播放器可能卡住了。重新整理通常就會恢復。' }),
+      el('div', { className: 'row' },
+        el('button', { className: 'primary', textContent: '重新整理', onclick: () => { close(); location.reload(); } }),
+        el('button', { textContent: '先不要', onclick: close }))));
+    (document.body || document.documentElement).append(host);
+    setTimeout(close, 25000);
+  }
 
   /* ── 全域計時器 ── */
   // 效能計數：每個引擎每 tick 的處理時間（診斷橋與 __ALD() 會顯示），用來看實際成本再優化
@@ -960,8 +1058,10 @@
     const now = performance.now();
     if (location.href !== lastUrl) {            // 換頁了：重新讀一次頁面語意
       lastUrl = location.href;
+      wdArm();
       for (const e of active) e.metaDue = now;
     }
+    try { wdCheck(now); } catch (err) { log('watchdog error', err); }
     if (ctx && ctx.state !== 'running' && all.size) resumeCtx();   // 持續重試把 context 拉回來
     for (const e of active) {
       if (e.el.paused || e.el.ended) { active.delete(e); continue; }
@@ -1111,7 +1211,7 @@
     } catch {}
   }
 
-  /* ── 彈窗用的狀態查詢與快速回饋（只有有影音的 frame 會回應） ── */
+  /* ── 彈窗用的狀態查詢與快速回饋（所有 frame 都可能回應，但依優先序延遲：正在播 > 接管失敗 > 暫停 > 沒影音） ── */
   try {
     chrome.runtime.onMessage.addListener((msg, _s, send) => {
       if (msg?.type !== 'status' && msg?.type !== 'nudge') return;
@@ -1137,7 +1237,8 @@
       if (e) {
         const dm = devModel();                      // 目前裝置的學習資料（未指定時＝共用）
         const host = location.hostname, b = dm.base?.[host];
-        const parts = e.offsets || targetParts(e.scene).offsets;
+        const tp = targetParts(e.scene);
+        const parts = e.offsets || tp.offsets;
         const sc = sceneScores({ meta: e.meta, features: e.features() }).scores; // 原始分數（不含使用者固定／LLM 加權）
         const rank = Object.entries(sc).sort((a, b) => b[1] - a[1]);
         const confidence = rank.length > 1 ? rank[0][1] - rank[1][1] : 0;
@@ -1147,12 +1248,14 @@
           // ── 既有欄位（語意不變） ──
           scene: e.scene, target: e.O, lufs: e.lastCs, norm: e.g + lin2db(e.vC),
           locked: e.phase === 'locked', fromMemory: e.memC != null, disabled: hostDisabled(),
-          base: Core.baseFor(dm, host), baseN: b?.xs?.length || 0, baseFrozen: !!b?.frozen, manual: targetParts(e.scene).manual,
+          base: Core.baseFor(dm, host), baseN: b?.xs?.length || 0, baseFrozen: !!b?.frozen, manual: tp.manual,
+          targetBase: tp.base,            // 目標算式實際用的基準（手動模式是使用者指定的值，自動模式＝習慣基準）
           // ── 新增欄位（additive，供介面顯示「學到什麼、進行到哪」） ──
           gain: e.g,                      // 目前實際套用的增益 (dB)
           gainTarget: e.gT,               // 目標增益 (dB)：漸變會往這裡走
           ramping: Math.abs(e.gT - e.g) > 0.05, // 是否正在漸變
           offsets: parts,                 // 各層學到的偏移 {g,s,p,h,hs,total}
+          rel: tp.rel,                    // 場景修正 dB（手動模式可被 settings.target.rel 覆蓋）
           learnN: dm.n || 0,              // 累計學到的調整次數（這個裝置的）
           device: devKey(),               // 目前指定的輸出裝置：default／speaker／headphone
           deviceChangedAt: deviceChangedAt || 0, // 這個 frame 最近一次偵測到輸出裝置變動的時間
@@ -1176,6 +1279,7 @@
           biasN: model.biasN?.[host] || 0, // 片頭偏差的樣本數（累積了幾支影片）
           biasConfidence: biasConfidence(model.biasN?.[host] || 0, model.bias?.[host] || 0), // 0..1 信賴度
           volStreak: e.volStreak?.n || 0, // 同方向連續調整次數
+          volStreakDir: e.volStreak?.n ? (e.volStreak.dir || 0) : 0, // 方向：+1 太小聲（調大）、-1 太大聲（調小）
           speed: e.el.playbackRate,       // 播放速率（倍速播放時可提示）
           outputLufs: e.outputLufs(),    // 使用者實際聽到的響度 (LUFS)
           memKey: e.memC != null ? e.vKey : null, // 命中的影片記憶 key
@@ -1189,7 +1293,15 @@
           }
         });
       } else if (skipReason) {
-        send({ skip: skipReason });
+        setTimeout(() => send({ skip: skipReason }), 60); return true;
+      } else {
+        // 沒有正在播的引擎 → 說清楚是哪一種「沒生效」，彈窗才不會只顯示「待播放」
+        // Chrome 的 tabs.sendMessage 只會回傳「最先回應的 frame」，而分頁裡常有多個 iframe（廣告、留言…）。
+        // 若各 frame 都立刻回 nomedia，彈窗每次輪詢就會在「已鎖定」與「這個頁面沒有影音」之間亂跳。
+        // 所以用延遲分優先序：正在播的（上面）立刻回 > 接管失敗 60ms > 有影音但暫停 140ms > 沒有影音 260ms。
+        const live = [...all].some(x => x.el.isConnected !== false && !x.el.ended) || !!document.querySelector('video,audio');
+        setTimeout(() => send({ skip: live ? 'paused' : 'nomedia' }), live ? 140 : 260);
+        return true;
       }
     });
   } catch {}
@@ -1205,6 +1317,7 @@
       ctx: ctx ? ctx.state : 'none',
       ctxDownMs: ctxDownSince ? Math.round(performance.now() - ctxDownSince) : 0,
       deferred, skipReason,
+      watchdog: { armed: !!wd.at, key: wd.key, sentAt: Number.isFinite(wd.sentAt) ? Math.round(wd.sentAt) : null },
       // 效能：每 tick 平均／最大處理時間（毫秒）、累計 tick 數（只保留近期趨勢）
       perf: { ticks: perf.n, avgMs: +(perf.ms / Math.max(perf.n, 1)).toFixed(3), maxMs: +perf.max.toFixed(2) },
       engines: [...all].map(e => ({

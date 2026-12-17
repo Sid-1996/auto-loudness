@@ -104,6 +104,19 @@
   .disabled-area { opacity: .45; pointer-events: none; }
   .muted-note { color: var(--muted); font-size: var(--f-xs); margin-top: var(--s-2); }
 
+  /* 為什麼是這個音量？（目標分解） */
+  .why-toggle { padding: 2px 0; margin-top: 4px; font-size: var(--f-xs); }
+  .why-box { margin-top: 5px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--surface-2); border: 1px solid var(--line);
+             font-size: var(--f-xs); line-height: 1.65; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+  .why-box .why-total { margin-top: 3px; color: var(--fg); font-weight: var(--fw-med); }
+
+  /* 連續同方向調整 → 建議目標 */
+  .suggest { display: flex; align-items: center; gap: var(--s-2); margin-bottom: var(--s-3); padding: 9px var(--s-3);
+             border-radius: var(--r-md); background: var(--accent-soft);
+             border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); font-size: var(--f-sm); }
+  .suggest span { flex: 1; line-height: 1.45; }
+  .suggest .btn { padding: 5px 10px; font-size: var(--f-xs); white-space: nowrap; }
+
   /* 新版本提醒（只提醒，不下載） */
   .update-card { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: var(--accent-soft); }
   .update-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-2); }
@@ -195,6 +208,8 @@
       <div class="hint" id="corrText"></div>
 
       <div class="hint" id="baseLine"></div>
+      <button class="link why-toggle" id="whyToggle" aria-expanded="false" aria-controls="whyBox">為什麼是這個音量？</button>
+      <div class="why-box" id="whyBox" hidden></div>
     </div>
   </section>
 
@@ -211,6 +226,12 @@
       <span class="n-sub">拉高 2 dB</span>
     </button>
   </div>
+
+  <!-- ②a 連續同方向調整 → 建議目標（由 popup.js 依 volStreak 顯示） -->
+  <section class="suggest" id="suggest" hidden>
+    <span id="suggestText"></span>
+    <button class="btn btn--primary" id="suggestApply">套用</button>
+  </section>
 
   <!-- ②b 輸出裝置：耳機／喇叭分開記住（瀏覽器不給裝置名稱，只能偵測到「有變動」後一鍵確認） -->
   <section class="card">
