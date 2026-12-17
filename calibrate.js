@@ -554,14 +554,27 @@ function paintResultRuler() {
   }
 }
 
-/* ───────── 儲存 ───────── */
+/* ───────── 儲存 ─────────
+   目標存到「目前的輸出裝置」：未指定時是共用的 settings.target；選了耳機／喇叭就存進
+   settings.device.targets[裝置]，兩邊互不影響（讀寫的純邏輯在 core.js）。 */
+const ALC = () => window.ALCore;
+function devName(dev) {
+  return dev && dev !== 'default' ? (ALC()?.DEVICES?.[dev]?.label || dev) : '';
+}
 async function saveTarget(base, rel) {
   const { settings = {}, model = {} } = await sGet(['settings', 'model']);
-  settings.target = { mode: 'manual', base: Math.round(base * 2) / 2, rel, at: Date.now() };
+  const dev = ALC()?.deviceOf ? ALC().deviceOf(settings) : 'default';
+  const t = { mode: 'manual', base: Math.round(base * 2) / 2, rel, at: Date.now() };
+  if (dev !== 'default') {
+    settings.device = { ...(settings.device || {}) };
+    settings.device.targets = { ...(settings.device.targets || {}), [dev]: t };
+  } else {
+    settings.target = t;
+  }
   settings.learn = $('learn').checked;
   if (model.seedG) { model.g = clamp((model.g || 0) - model.seedG, -10, 10); model.seedG = 0; } // 舊的「整體偏好」改由測試結果取代
   await sSet({ settings, model });
-  saved = settings.target;
+  saved = t;
   refreshCurrent();
 }
 $('save').onclick = async () => {
@@ -580,28 +593,39 @@ $('num-apply').onclick = async () => {
 };
 $('to-auto').onclick = async () => {
   const { settings = {} } = await sGet('settings');
-  if (settings.target) settings.target.mode = 'auto';
+  const dev = ALC()?.deviceOf ? ALC().deviceOf(settings) : 'default';
+  let curTarget = settings.target;
+  if (dev !== 'default' && settings.device?.targets?.[dev]) {
+    curTarget = settings.device.targets[dev];
+    if (curTarget) curTarget.mode = 'auto';
+  } else if (settings.target) settings.target.mode = 'auto';
   await sSet({ settings });
-  saved = settings.target || null;
+  saved = curTarget || null;
   refreshCurrent();
   $('msg').textContent = '已恢復成自動：依你的使用習慣推算目標響度。';
 };
 
 async function refreshCurrent() {
   const { settings = {} } = await sGet('settings');
-  saved = settings.target || null;
+  const dev = ALC()?.deviceOf ? ALC().deviceOf(settings) : 'default';
+  // 裝置版：選了耳機／喇叭就讀它自己的目標，沒設過沿用共用目標
+  const curTarget = ALC()?.targetForDevice ? ALC().targetForDevice(settings, dev) : settings.target;
+  saved = curTarget && Object.keys(curTarget).length ? curTarget : null;
+  const dn = devName(dev);
   $('learn').checked = settings.learn !== false;
   const pill = $('cur-pill');
   if (saved?.mode === 'manual') {
-    pill.className = 'pill pill--ok'; pill.textContent = '手動';
+    pill.className = 'pill pill--ok'; pill.textContent = dn ? dn + '・手動' : '手動';
     const rel = saved.rel || {};
     $('cur-text').textContent =
+      (dn ? `目前裝置：${dn}。` : '') +
       `人聲基準 ${saved.base.toFixed(1)} LUFS（${describe(saved.base)}）；音樂 ${fmtRel(rel.music ?? REL_DEFAULT.music)} dB；遊戲 ${fmtRel(rel.action ?? REL_DEFAULT.action)} dB。`;
     $('num').value = saved.base;
     $('to-auto').hidden = false;
   } else {
-    pill.className = 'pill pill--idle'; pill.textContent = '自動';
-    $('cur-text').textContent = '目前依你最初幾支影片的習慣推算，並從你的調整中學習。做完測試後會改成你指定的音量。';
+    pill.className = 'pill pill--idle'; pill.textContent = dn ? dn + '・自動' : '自動';
+    $('cur-text').textContent = (dn ? `目前裝置：${dn}。` : '') +
+      '目前依你最初幾支影片的習慣推算，並從你的調整中學習。做完測試後會改成你指定的音量。';
     $('to-auto').hidden = true;
   }
 }

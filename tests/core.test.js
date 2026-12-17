@@ -15,7 +15,7 @@ const {
   db2lin, lin2db, msToLufs, gatedLufs, histLufs, SCENES,
   normalizeDelta, streakFactor, applyLearn, biasUpdate, offsetsFor, resolveTarget,
   targetGain, sceneScores, argmax, pickScene, rampStep, gainTau, REL, DEFAULT_BASE,
-  biasConfidence, switchReasonText
+  biasConfidence, switchReasonText, compareVersions, isNewerVersion
 } = Core;
 
 let pass = 0, fail = 0;
@@ -348,6 +348,154 @@ test('switchReasonText：已知原因有中文說明，未知原因回空字串'
   assert.ok(switchReasonText('forced').length > 0);
   assert.equal(switchReasonText('who-knows'), '');
   assert.equal(switchReasonText(undefined), '');
+});
+
+/* ───────────── 七、版本比較（更新通知） ───────────── */
+group('七、版本比較（更新通知）');
+
+test('compareVersions：相同版本相等（含 v 前綴與缺段）', () => {
+  assert.equal(compareVersions('3.2.0', '3.2.0'), 0);
+  assert.equal(compareVersions('v3.2.0', '3.2.0'), 0);
+  assert.equal(compareVersions('3.2', '3.2.0'), 0);
+  assert.equal(compareVersions('3.2.0+build.5', '3.2.0'), 0);
+});
+
+test('compareVersions：數字逐段比較，不是字串比較', () => {
+  assert.equal(compareVersions('3.10.0', '3.9.9'), 1);
+  assert.equal(compareVersions('3.9.9', '3.10.0'), -1);
+  assert.equal(compareVersions('4.0.0', '3.99.99'), 1);
+});
+
+test('compareVersions：預發布版比同號正式版小', () => {
+  assert.equal(compareVersions('3.2.0-beta.1', '3.2.0'), -1);
+  assert.equal(compareVersions('3.2.0', '3.2.0-beta.1'), 1);
+  assert.equal(compareVersions('3.2.0-beta.2', '3.2.0-beta.1'), 1);
+  assert.equal(compareVersions('3.2.0-rc.1', '3.2.0-beta.9'), 1);
+});
+
+test('compareVersions：怪異或缺漏的版本視為 0，不會丟例外', () => {
+  assert.equal(compareVersions('', '0.0.0'), 0);
+  assert.equal(compareVersions(null, '3.2.0'), -1);
+  assert.equal(compareVersions('x.y.z', '0'), 0);
+});
+
+test('isNewerVersion：Release 比安裝的版本新才提醒', () => {
+  assert.equal(isNewerVersion('v3.3.0', '3.2.0'), true);
+  assert.equal(isNewerVersion('3.2.0', '3.2.0'), false);
+  assert.equal(isNewerVersion('3.1.9', '3.2.0'), false);
+  assert.equal(isNewerVersion('3.2.0', 'v3.2.0'), false);
+});
+
+/* ───────────── 輸出裝置（喇叭／耳機） ───────────── */
+group('輸出裝置：耳機／喇叭分開記住');
+
+const { DEVICE_KEYS, deviceOf, targetForDevice, settingsForDevice,
+        modelForDevice, seedDeviceModel, deviceModelRef, resolveTargetForDevice } = Core;
+
+test('deviceOf：未設定或未知值都回到 default', () => {
+  assert.equal(deviceOf({}), 'default');
+  assert.equal(deviceOf({ device: {} }), 'default');
+  assert.equal(deviceOf({ device: { cur: 'bogus' } }), 'default');
+  assert.equal(deviceOf({ device: { cur: 'speaker' } }), 'speaker');
+  assert.equal(deviceOf({ device: { cur: 'headphone' } }), 'headphone');
+  assert.deepEqual(DEVICE_KEYS, ['default', 'speaker', 'headphone']);
+});
+
+test('targetForDevice：沒設過裝置目標時沿用共用 target', () => {
+  const settings = { target: { mode: 'manual', base: -20 } };
+  assert.equal(targetForDevice(settings, 'default'), settings.target);
+  assert.equal(targetForDevice(settings, 'headphone'), settings.target);
+  assert.deepEqual(targetForDevice({}, 'headphone'), {});
+});
+
+test('targetForDevice：裝置自己的目標優先（音量測試可各存各的）', () => {
+  const settings = {
+    target: { mode: 'manual', base: -20 },
+    device: { cur: 'headphone', targets: { headphone: { mode: 'manual', base: -24, rel: { music: 1 } } } }
+  };
+  const r = resolveTargetForDevice({ model: {}, settings, scene: 'music', host: 'x.com', period: 'day' });
+  assert.equal(r.manual, true);
+  assert.ok(near(r.value, -23));
+  const s = resolveTargetForDevice({ model: {}, settings, scene: 'speech', host: 'x.com', period: 'day', device: 'speaker' });
+  assert.ok(near(s.value, -20));
+});
+
+test('modelForDevice：沒有裝置資料時就是共用資料；有就覆蓋學習欄位、保留 bias/vm', () => {
+  const model = { g: 1, s: { speech: 2 }, h: { 'x.com': 1 }, bias: { 'x.com': -0.5 }, vm: { k: { c: -20, d: 100 } },
+                  dev: { headphone: { g: -3, s: { speech: -1 }, p: {}, h: {}, hs: {}, n: 4, base: {} } } };
+  assert.equal(modelForDevice(model, 'default'), model);
+  assert.equal(modelForDevice(model, 'speaker'), model);
+  const h = modelForDevice(model, 'headphone');
+  assert.equal(h.g, -3);
+  assert.equal(h.s.speech, -1);
+  assert.equal(h.n, 4);
+  assert.equal(h.bias['x.com'], -0.5);
+  assert.equal(h.vm.k.d, 100);
+  // 不影響原本的 model
+  assert.equal(model.g, 1);
+});
+
+test('deviceModelRef：第一次切到某裝置時從共用資料長出獨立副本', () => {
+  const model = { g: 2, s: { speech: 1 }, p: { day: 0.5 }, h: { 'x.com': 1 }, hs: { 'x.com|speech': 0.5 }, n: 7,
+                  base: { 'x.com': { xs: [-20, -19], v: -19, frozen: false } } };
+  const d = deviceModelRef(model, 'headphone');
+  assert.equal(d.g, 2);
+  assert.equal(d.n, 7);
+  assert.notEqual(d, model);
+  assert.notEqual(d.s, model.s);
+  assert.notEqual(d.base['x.com'], model.base['x.com']);
+  assert.notEqual(d.base['x.com'].xs, model.base['x.com'].xs);
+  // 第二層物件也是獨立副本（改 h 不影響共用）
+  d.h['x.com'] = 9;
+  assert.equal(model.h['x.com'], 1);
+  // 取兩次拿到同一份
+  assert.equal(deviceModelRef(model, 'headphone'), d);
+});
+
+test('deviceModelRef：未指定裝置時直接寫共用資料', () => {
+  const model = {};
+  assert.equal(deviceModelRef(model, 'default'), model);
+  assert.equal(model.dev, undefined);
+});
+
+test('裝置間學習互相隔離：耳機調小聲不會改到喇叭與共用資料', () => {
+  const model = {};
+  const hp = deviceModelRef(model, 'headphone');
+  applyLearn(hp, { scene: 'speech', host: 'x.com', period: 'day', deltaDb: -6 });
+  const sp = deviceModelRef(model, 'speaker');
+  assert.ok(hp.g < 0 && hp.h['x.com'] < 0);
+  assert.equal(sp.g, 0);
+  assert.equal(model.g, undefined);
+  applyLearn(sp, { scene: 'speech', host: 'x.com', period: 'day', deltaDb: 6 });
+  assert.ok(sp.g > 0);
+  assert.ok(hp.g < 0);
+  // 共用（default）仍不受兩者影響
+  assert.equal(modelForDevice(model, 'default').g, undefined);
+});
+
+test('resolveTargetForDevice：同一支影片在耳機與喇叭得到不同目標', () => {
+  const model = {
+    g: 0, s: {}, p: {}, h: {}, hs: {}, base: { 'x.com': { v: -19 } },
+    dev: {
+      headphone: { g: -2, s: {}, p: {}, h: {}, hs: {}, base: { 'x.com': { v: -23 } } },
+      speaker:   { g: 1,  s: {}, p: {}, h: {}, hs: {}, base: { 'x.com': { v: -17 } } }
+    }
+  };
+  const settings = { device: { cur: 'headphone' } };
+  const hp = resolveTargetForDevice({ model, settings, scene: 'speech', host: 'x.com', period: 'day' });
+  assert.ok(near(hp.value, -25));
+  const sp = resolveTargetForDevice({ model, settings: { device: { cur: 'speaker' } }, scene: 'speech', host: 'x.com', period: 'day' });
+  assert.ok(near(sp.value, -16));
+  const d = resolveTargetForDevice({ model, settings: {}, scene: 'speech', host: 'x.com', period: 'day' });
+  assert.ok(near(d.value, -19));
+});
+
+test('settingsForDevice：不改變原 settings，只換 target', () => {
+  const settings = { learn: true, target: { mode: 'auto' }, device: { cur: 'headphone', targets: { headphone: { mode: 'manual', base: -22 } } } };
+  const v = settingsForDevice(settings, 'headphone');
+  assert.equal(v.target.base, -22);
+  assert.equal(v.learn, true);
+  assert.equal(settings.target.base, undefined);
 });
 
 /* ───────────── 結果 ───────────── */

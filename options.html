@@ -116,9 +116,27 @@
     </div>
   </section>
 
-  <!-- ④ LLM -->
+  <!-- ④ 輸出裝置 -->
   <section class="section">
-    <div class="section-head"><span class="section-no">4</span><div class="section-title">LLM 場景辨識</div><span class="tag-note">選用</span></div>
+    <div class="section-head"><span class="section-no">4</span><div class="section-title">輸出裝置（喇叭／耳機）</div></div>
+    <p class="section-desc inline">耳機和喇叭的舒適音量常常不一樣，所以目標響度與學習到的偏好可以分開記住。瀏覽器不提供「現在輸出到哪個裝置」的資訊（沒有麥克風權限時只會看到一組空白的預設裝置），無法自動判定；擴充功能會偵測「裝置有變動」，在播放中的頁面提醒你按一下切換。</p>
+    <div class="card">
+      <div class="seg" id="devSeg" role="group" aria-label="輸出裝置" style="max-width:340px">
+        <button data-dev="default">未指定（共用）</button>
+        <button data-dev="speaker">🔈 喇叭</button>
+        <button data-dev="headphone">🎧 耳機</button>
+      </div>
+      <div class="hint" id="devNote"></div>
+      <div class="radio-line" style="margin-top:var(--s-3)">
+        <label><input type="checkbox" id="devPrompt"> 裝置變動時，在播放中的頁面提醒我切換</label>
+      </div>
+      <div class="hint">不需要麥克風權限，也不會讀取裝置名稱；只聽得到瀏覽器的「有裝置加入／移除」事件（devicechange）。</div>
+    </div>
+  </section>
+
+  <!-- ⑤ LLM 場景辨識 -->
+  <section class="section">
+    <div class="section-head"><span class="section-no">5</span><div class="section-title">LLM 場景辨識</div><span class="tag-note">選用</span></div>
     <p class="section-desc inline">讓本機的 Ollama 或 OpenAI 相容服務幫忙判斷影片類型。只會送出網站、標題、頻道；不送音訊。不設定也完全能用。</p>
     <div class="card">
       <div class="radio-line" style="margin-bottom:var(--s-3)">
@@ -140,9 +158,9 @@
     </div>
   </section>
 
-  <!-- ⑤ 學習資料 -->
+  <!-- ⑥ 學習資料 -->
   <section class="section">
-    <div class="section-head"><span class="section-no">5</span><div class="section-title">學習資料檢視</div></div>
+    <div class="section-head"><span class="section-no">6</span><div class="section-title">學習資料檢視</div></div>
     <p class="section-desc inline">擴充功能從你的調整中學到的東西，全部只存在這台電腦上。這裡用白話看一下它到底學到了什麼。</p>
     <div class="card">
       <div id="learnSummary" class="inline-note" style="margin-bottom:var(--s-3)"></div>
@@ -158,9 +176,9 @@
     </div>
   </section>
 
-  <!-- ⑥ 版本與更新 -->
+  <!-- ⑦ 版本與更新 -->
   <section class="section">
-    <div class="section-head"><span class="section-no">6</span><div class="section-title">版本與更新</div></div>
+    <div class="section-head"><span class="section-no">7</span><div class="section-title">版本與更新</div></div>
     <p class="section-desc inline">本擴充功能不會自動更新，也不會自動下載任何東西。有新版本時只會提醒你，更新由你自己決定。</p>
     <div class="card">
       <div class="inline-note" id="verNow"></div>

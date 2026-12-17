@@ -13,7 +13,9 @@
   async function refresh() {
     const { setup = {} } = await storeGet('setup');
     const { settings = {} } = await storeGet('settings');
-    const tg = settings.target;
+    const dev = settings.device?.cur;
+    const tg = (dev && dev !== 'default' && settings.device?.targets?.[dev]) || settings.target;
+    // 目前的輸出裝置先看它自己的目標，沒設過就沿用共用目標（與 core.js 的 targetForDevice 同義）
 
     /* ① 自動啟動 */
     let sAutoplay = 'todo';

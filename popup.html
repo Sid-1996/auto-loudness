@@ -57,6 +57,10 @@
   #down:hover:not(:disabled) { filter: brightness(1.04); }
   #up:hover:not(:disabled) { filter: brightness(1.04); }
 
+  /* 輸出裝置分段：full width，不換行 */
+  #devSeg { margin-top: 2px; }
+  #devSeg button { white-space: nowrap; padding: 7px 4px; }
+
   /* 分層：主要 → 網站開關 → 次要控制（摺疊） */
   .tier-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
   .tier-row .t-label { font-weight: var(--fw-bold); font-size: var(--f-md); }
@@ -207,6 +211,17 @@
       <span class="n-sub">拉高 2 dB</span>
     </button>
   </div>
+
+  <!-- ②b 輸出裝置：耳機／喇叭分開記住（瀏覽器不給裝置名稱，只能偵測到「有變動」後一鍵確認） -->
+  <section class="card">
+    <div class="t-label">現在用什麼聽</div>
+    <div class="t-desc" style="margin-bottom:8px">耳機和喇叭的舒適音量不同，分開記住</div>
+    <div class="seg" id="devSeg" role="group" aria-label="輸出裝置">
+      <button data-dev="speaker">🔈 喇叭</button>
+      <button data-dev="headphone">🎧 耳機</button>
+    </div>
+    <div class="hint" id="devNote"></div>
+  </section>
 
   <!-- ③ 層級二：網站開關 -->
   <section class="card tier-primary">

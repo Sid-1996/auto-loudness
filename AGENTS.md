@@ -19,17 +19,17 @@
 |---|---|
 | `manifest.json` | MV3；權限只有 `storage` + `alarms` + `<all_urls>`（`alarms` 用於定期檢查新版本；沒有 `update_url`，Chrome 不會自動更新）；兩個 content script：`mainworld.js`（`world:"MAIN"`，先跑）與 `core.js`+`content.js`（隔離世界），皆 `document_start`、`all_frames` |
 | `mainworld.js` | **MAIN world 相容補丁**：攔截 `AudioContext.prototype.createMediaElementSource`，元素已被接走時回傳同 context 的**靜音替代節點**（gain 0），避免網站自己的音訊程式擲例外而卡死播放器 |
-| `core.js` | **純邏輯核心**（無瀏覽器 API）：響度計算、學習權重、目標響度、場景評分與防抖動、漸變數學、版本比較（`compareVersions`/`isNewerVersion`）。瀏覽器掛在 `globalThis.ALCore`，Node 用 `require` 取用 |
-| `content.js` | **核心**，單一 IIFE（約 950 行）：量測、校準、學習、場景辨識、接管媒體元素、彈窗/提醒訊息；純邏輯一律取用 `core.js` |
+| `core.js` | **純邏輯核心**（無瀏覽器 API）：響度計算、學習權重、目標響度、場景評分與防抖動、漸變數學、版本比較（`compareVersions`/`isNewerVersion`）、輸出裝置設定檔（`DEVICES`/`deviceOf`/`targetForDevice`/`modelForDevice`/`deviceModelRef`/`resolveTargetForDevice`）。瀏覽器掛在 `globalThis.ALCore`，Node 用 `require` 取用 |
+| `content.js` | **核心**，單一 IIFE（約 1050 行）：量測、校準、學習、場景辨識、接管媒體元素、`devicechange` 偵測與一鍵切換提醒、彈窗/提醒訊息；純邏輯一律取用 `core.js` |
 | `background.js` | service worker：選用的 LLM 場景分類、安裝引導、工具列徽章、自動播放檢測、版本更新檢查（只提醒，不自動更新／下載） |
 | `ui.css` / `ui.js` | **共用設計系統**：色彩/圓角/間距/字階/狀態色 token、深色淺色、四個頁面共用；含刻度尺、增益條、進度條的繪製工具 |
-| `popup.html/js` | 工具列彈窗：即時狀態、這支太大聲/太小聲、網站開關、場景固定、護欄開關、重設、新版本提醒、贊助連結 |
+| `popup.html/js` | 工具列彈窗：即時狀態、這支太大聲/太小聲、**現在用什麼聽（喇叭／耳機）**、網站開關、場景固定、護欄開關、重設、新版本提醒、贊助連結 |
 | `welcome.html/js` | 設定引導頁（首次安裝/更新自動開啟）：① 自動啟動 ② 釘選 ③ 舒適音量 ④ 無痕 ⑤ 進階 |
-| `calibrate.html/js` | **音量測試**頁：播放測試音（`sounds/` 有真實錄音就用，沒有才用合成音），讓使用者調到舒服的音量並存成目標 |
-| `options.html/js` | 進階設定：停用網站、LLM（Ollama / OpenAI 相容）、檢視學到的資料、版本與更新、贊助連結 |
+| `calibrate.html/js` | **音量測試**頁：播放測試音（`sounds/` 有真實錄音就用，沒有才用合成音），讓使用者調到舒服的音量並存成目標（存到目前指定的輸出裝置；頁面已載入 `core.js`） |
+| `options.html/js` | 進階設定：停用網站、場景固定、目標響度、**輸出裝置（喇叭／耳機／未指定＋提醒開關）**、LLM（Ollama / OpenAI 相容）、檢視學到的資料、版本與更新、贊助連結 |
 | `icons/` | 16/32/48/128 PNG（用純 Python 繪製，均衡器長條圖樣） |
 | `sounds/` | 音量測試用的真實錄音（`voice.ogg` 等人聲、`game.ogg` 爆炸；找不到就用合成音）。要換成自己的錄音看 `sounds/README.md` |
-| `tests/core.test.js` | **測試腳本**（Node、零外部依賴）：`node tests/core.test.js`。覆蓋響度計算、學習權重與限幅、目標響度推算、場景防抖動、漸變數學、版本比較 |
+| `tests/core.test.js` | **測試腳本**（Node、零外部依賴）：`node tests/core.test.js`。覆蓋響度計算、學習權重與限幅、目標響度推算、場景防抖動、漸變數學、版本比較、輸出裝置設定檔（隔離、種子、目標覆蓋） |
 | `tests/sound-check.js` | 音量測試三個合成音的健全性檢查：`node tests/sound-check.js`（零外部依賴，直接從 `calibrate.js` 抽 `genSpeech/genMusic/genAction` 來跑）。輸出峰值／RMS／波峰因數／DC／過零率／諧波性／頻譜質心／近似 LUFS，並把 WAV 寫到 `%TEMP%` 方便試聽 |
 
 ## 音訊處理（content.js）
@@ -68,6 +68,16 @@
 - `REL = {speech:0, action:-2, music:+1, short:0}`；手動模式可被 `settings.target.rel[scene]` 覆蓋。
 - `offsets`（`settings.learn===false` 時為 0）：`model.g`（全站）+ `s[scene]` + `p[day|night]` + `h[host]` + `hs[host|scene]`。
 
+## 輸出裝置（喇叭／耳機）— 2026-12-17 新增
+**能不能「智慧判定」？不行，別再找 API**：實測 Chrome 158（`navigator.mediaDevices.enumerateDevices()`）沒有麥克風權限時，只回一組空標籤、空 `deviceId` 的預設音訊輸入＋輸出（永遠是 1+1，插拔不會變）；`AudioContext.sinkId` 只回 `""`（預設）或你設過的值；`navigator.mediaDevices.selectAudioOutput()` **不存在**。瀏覽器不告訴網頁「現在預設輸出是哪一個」，所以無法得知是耳機還是喇叭。能自動得知的只有 **`devicechange` 事件**（裝置加入／移除：插耳機、拔耳機、接藍芽、外接螢幕…），這個不需要任何權限。
+因此做法是「**偵測到變動 → 一鍵確認 → 分開記住**」：
+- `content.js`：`watchDevices()` 監聽 `navigator.mediaDevices.addEventListener('devicechange')`，記 `deviceChangedAt`；若這個 frame 有正在播放的引擎、`settings.device.prompt !== false`、30 秒內沒跳過 → `showDeviceToast()`（右下角 shadow DOM 小卡：「耳機／喇叭／先不用／不再提醒」，`#__autoLoudnessDev`）。點選 → `setDevice(key)` 寫 `settings.device.cur`／`at`（經 storage.onChanged → `retarget()` 立即套用）。「不再提醒」寫 `settings.device.prompt=false`。**不要求麥克風權限、不讀裝置名稱**。注意 `devicechange` 也可能來自無關的裝置（麥克風、相機），所以只在播放中才提示、有頻率限制。
+- 設定檔：`settings.device = { cur: 'default'|'speaker'|'headphone', at, prompt, targets{key:{mode,base,rel,at}} }`。`core.js` 的純邏輯：`deviceOf(settings)`（未知值→`default`）、`targetForDevice(settings, dev)`（裝置自己的手動目標，沒設過沿用 `settings.target`）、`settingsForDevice()`、`modelForDevice(model, dev)`（有 `model.dev[dev]` 就展開覆蓋頂層學習欄位，保留 `bias`/`vm`）、`deviceModelRef(model, dev)`（可寫：不存在就用 `seedDeviceModel` 從頂層複製一份獨立副本）、`resolveTargetForDevice()`。
+- **分開記住的東西**：目標响度（手動模式：音量測試頁存進 `settings.device.targets[dev]`；`default` 仍是 `settings.target`）、學習資料（`model.dev[dev] = {g,s,p,h,hs,n,base}`；`default`／未指定仍是頂層 `model`）。**共用**：`bias`（片頭偏差，內容屬性）、`vm`（影片記憶，內容屬性）。`content.js` 的 `learn()`/`recordBaseline()` 用 `deviceModelRef`；`targetParts()` 用 `resolveTargetForDevice`；`pruneModel` 也會清 `model.dev` 各設定檔。第一次切到耳機／喇叭時從「共用」資料（頂層）長出新副本，不是從另一個裝置，兩者互不影響。
+- 介面：彈窗獨立卡片「現在用什麼聽」[🔈 喇叭][🎧 耳機]（未指定時兩者都不亮），`devNote` 會在使用者沒確認過的最新 `deviceChangedAt > settings.device.at` 時顯示「偵測到輸出裝置剛變動…」；選項頁第 4 區塊（含「未指定」與提醒開關）；音量測試頁存到目前裝置並在說明顯示目前裝置；引導頁文字有提醒。
+- `status` 新增 additive 欄位：`device`、`deviceChangedAt`；`learnN`、`offsets`、`base*`、`manual` 現在都是**目前裝置**的值。`diagSnapshot()` 也有 `device`。
+- 未實測（需真人插拔硬體）：`devicechange` 在 Windows 實機插拔耳機時 Chrome 158 是否每次都觸發、桌機 `AudioContext` 有沒有分開；若某裝置切換不觸發事件，使用者仍可在彈窗手動切。
+
 ## 學習（隱式 + 顯式）
 - **隱式**：網站音量改變（起始 2 秒 settle 期間忽略；停手 700ms 才結算；靜音不學）→ `learn(scene, deltaDb)`。權重 `W = {g:.30, s:.15, p:.10, h:.20, hs:.25}`，每層限 ±10；單次 ±12 限幅，超過 8 dB 只學 60%。
 - **顯式**：彈窗「這支太大聲/太小聲」→ `Engine.nudge(±2)`：立即調整當前增益並學習，**不動網站音量**。
@@ -83,9 +93,13 @@
 ```
 settings: { disabledHosts[], siteScene{host:scene}, guard(bool,預設開), learn(bool,預設開),
             updateCheck(bool,預設開), llm{enabled,provider,endpoint,model,apiKey},
-            target{mode:'manual'|'auto', base, rel{music,action}, at} }
+            target{mode:'manual'|'auto', base, rel{music,action}, at},
+            device{ cur:'default'|'speaker'|'headphone', at, prompt(bool,預設開),
+                    targets{speaker|headphone:{mode,base,rel,at}} } }
 model:    { v:2, g, s{}, p{}, h{}, hs{}, n, seedN, seedG(舊), base{host:{xs[],v,frozen}}, bias{host},
-            biasN{host}, vm{key:{c,d}} }
+            biasN{host}, vm{key:{c,d}},
+            dev{speaker|headphone:{g,s{},p{},h{},hs{},n,base{host:{xs[],v,frozen}}}} }
+          // dev：裝置專屬學習資料（第一次切到該裝置時從頂層複製）；未指定裝置時直接用頂層；bias/vm 共用
 setup:    { autoplay(true|false|undefined), ts, force, dismissed, welcomed, toastAt }
 update:   { latest, url, name, notes, publishedAt, checkedAt, lastTryAt, error, skipped }
           // latest 是 Release 的 tag；skipped 是使用者按「稍後」的版本（同版本不再提醒）
@@ -119,6 +133,7 @@ llmCache: { "host|title|channel": scene }
 其他：`outputLufs`(number|null) 使用者實際聽到的響度、`memKey`(string|null) 命中的影片記憶 key、
 `memLufs`(number|null) 記住的那支影片的整片響度、`memDuration`(number|null) 該片長度秒數、
 `volStreak`(number) 同方向連續調整次數、`speed`(number) 播放速率。
+輸出裝置（3.2.0）：`device`(string) 目前指定的裝置 `'default'|'speaker'|'headphone'`、`deviceChangedAt`(number) 本 frame 最近一次 `devicechange` 的時間戳（0=沒有）。上述 `learnN`/`offsets`/`base*`/`manual`/`target` 都是這台裝置的視圖。
 
 ### `nudge {db}` 的回應
 `{ ok: true, gain, gainTarget, norm, outputLufs, ramping, target, scene }`
@@ -146,7 +161,7 @@ llmCache: { "host|title|channel": scene }
 - 沒有 AudioWorklet（很多網站 CSP 會擋），所以沒有前瞻式限幅，極短的爆音只靠軟限幅。
 - **接管不可逆這件事仍然存在**：`createMediaElementSource()` 撤不掉。修法是「只在 context 真的 running 時接管 ＋ 看住 context ＋ 卡住時自癒 ＋ `mainworld.js` 讓網站自己的音訊程式不會被我們的接管弄壞」，不是「可以隨時取消接管」。
 - **Chrome 對未封裝擴充功能會快取程式碼**：改完檔案必須到 `chrome://extensions` 按「重新載入」（或重開 Chrome）才會生效；單純重新整理分頁不會吃到新碼（已實測）。
-- 瀏覽器不開放輸出裝置資訊，無法依耳機/喇叭分別學習；換裝置後建議重做音量測試。
+- **輸出裝置無法自動判定「是耳機還是喇叭」**：瀏覽器不提供目前預設輸出的名稱／類型（實測 Chrome 158：無權限時 `enumerateDevices()` 只回 1+1 個空白的預設裝置、`selectAudioOutput` 不存在）。只能靠 `devicechange` 事件偵測「有變動」再由使用者一鍵確認（耳機／喇叭／未指定）後分開記住；使用者沒點時仍共用同一份設定。`devicechange` 只代表某個裝置加入或移除（可能是麥克風、相機、藍芽 HFP/HFP 切換），不代表預設輸出真的換了。我們不呼叫 `setSinkId` 指定裝置（讓聲音跟著系統預設），所以也無從由 sinkId 反推。
 - WebAudio 的 highshelf 沒有 Q 參數，K 加權與 BS.1770 有約 ±0.3～0.5 dB 差異；擴充功能與測試頁用同一套節點鏈，彼此一致。
 - 場景判斷的分數與門檻是經驗值，可能需要依實際影片調整。
 
@@ -169,4 +184,5 @@ llmCache: { "host|title|channel": scene }
 - 把 `Engine` 的音訊迴圈（量測→增益）也抽成可測試的部分，用假訊號驗證「鎖定後不漂移」。
 - 引導頁與設定頁在 `settings` 改變時即時更新（目前靠 `visibilitychange`）。
 - 設定頁加入音量測試的連結；測試音可考慮加入更像真人語音的素材。
-- 評估 `Offscreen`/其他方式取得更穩的輸出裝置資訊（目前無解）。
+- 輸出裝置：實測 `devicechange` 在 Windows 實機插拔耳機時 Chrome 158 是否每次都觸發（未實測，需真人硬體）；若未來 Chrome 開放無權限的預設輸出資訊或 `selectAudioOutput()`，可改成裝置一變就自動判定類型；多裝置（例如同時接耳機＋麥克風）時事件可能連續觸發，已用 30 秒節流。音量測試頁目前沒有「切換要測哪個裝置」的按鈕，靠彈窗事先選。
+- 音量測試頁的「儲存」會把 `settings.target`（default 時）或 `settings.device.targets[dev]` 寫入手動目標；`options.js` 的目標模式切換只動共用的 `settings.target`，若目前是耳機／喇叭且已存過自己的目標，選項頁的目標設定不會覆蓋它（刻意保留，避免一端改到另一端）。

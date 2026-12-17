@@ -51,6 +51,29 @@
     $$('.seg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.scene === cur)));
     $('sceneHint').textContent = cur === 'auto' ? '自動辨識' : '已固定：' + SCENE_LABEL[cur];
     $('moreNote').textContent = '場景：' + (cur === 'auto' ? '自動' : SCENE_LABEL[cur]) + '　護欄：' + (settings.guard !== false ? '開' : '關');
+    renderDevice();
+  }
+
+  /* ── 輸出裝置（耳機／喇叭） ── */
+  function deviceModelView() {
+    const C = window.ALCore;
+    return C?.modelForDevice ? C.modelForDevice(model, C.deviceOf(settings)) : (model || {});
+  }
+  function renderDevice(res) {
+    const C = window.ALCore;
+    const dev = C?.deviceOf ? C.deviceOf(settings) : 'default';
+    $$('#devSeg button').forEach(b => {
+      const on = b.dataset.dev === dev;
+      b.setAttribute('aria-pressed', String(on));
+      b.setAttribute('aria-label', (b.textContent || '').trim() + (on ? '（目前）' : ''));
+    });
+    const changed = !!(res && isNum(res.deviceChangedAt) && res.deviceChangedAt > (settings.device?.at || 0));
+    const d = C?.DEVICES?.[dev];
+    $('devNote').textContent = changed
+      ? '偵測到輸出裝置剛變動 — 現在是哪一個？點一下就會切換並分開記住。'
+      : dev === 'default'
+        ? '尚未指定（共用同一份目標與學習）。耳機、喇叭分別點一次就會各記各的；換裝置時會提醒你。'
+        : '目前：' + (d?.label || dev) + '（' + (d?.note || '') + '）。兩者各自的目標與學習互不影響。';
   }
 
   /* ── 學習觀察進度 ── */
@@ -63,7 +86,7 @@
     return el('div', { class: 'f ' + (pctv > 0.05 ? 'f--cold' : pctv < -0.05 ? 'f--hot' : ''), style });
   }
   function renderLearned(scene, res) {
-    const m = model || {};
+    const m = deviceModelView();
     const b = (m.base || {})[host] || {};
     const sc = scene || 'speech';
     const off = (res && res.offsets) || null;
@@ -98,11 +121,14 @@
     const learnN = isNum(res?.learnN) ? res.learnN : (m.n || 0);
     const vmCount = Object.keys(m.vm || {}).filter(k => k.startsWith(host)).length;
     const bias = isNum(res?.bias) ? res.bias : (m.bias || {})[host];
+    const curTarget = window.ALCore?.targetForDevice
+      ? window.ALCore.targetForDevice(settings, window.ALCore.deviceOf(settings))
+      : settings.target;
     const chips = [
       ['已學到', learnN + ' 次'],
       ['影片記憶', vmCount + ' 支'],
       ['片頭偏移', isNum(bias) ? signed(bias) + ' dB' : '–'],
-      ['目標來源', settings.target?.mode === 'manual' ? '手動設定' : '依習慣推算']
+      ['目標來源', curTarget?.mode === 'manual' ? '手動設定' : '依習慣推算']
     ];
     const box = $('learnChips');
     box.textContent = '';
@@ -222,6 +248,7 @@
       ? '響度校正 ' + signed(norm) + ' dB（原片 ' + (isNum(lufs) ? fmt(lufs) : '?') + ' → 目標 ' + (isNum(target) ? fmt(target) : '?') + ' LUFS）'
       : '';
 
+    renderDevice(res);
     $('baseLine').textContent = res.manual
       ? '目標響度：使用你在「音量測試」自己設定的值'
       : res.baseN >= 3
@@ -300,6 +327,12 @@
       setTimeout(poll, 300);
     }));
 
+    $$('#devSeg button').forEach(b => b.addEventListener('click', async () => {
+      await saveSettings(s => { s.device = { ...(s.device || {}), cur: b.dataset.dev, at: Date.now() }; });
+      renderDevice();
+      setTimeout(poll, 300);
+    }));
+
     $('reset').addEventListener('click', async () => {
       if (!resetArmed) {                       // 兩段式確認，避免誤按
         resetArmed = true;
@@ -308,9 +341,14 @@
         return;
       }
       const m = (await storeGet('model')).model || {};
-      delete m.h?.[host]; delete m.base?.[host]; delete m.bias?.[host];
-      for (const k of Object.keys(m.hs || {})) if (k.startsWith(host + '|')) delete m.hs[k];
-      for (const k of Object.keys(m.vm || {})) if (k.startsWith(host)) delete m.vm[k];
+      // 共用資料與每個裝置各自的資料都清掉這個網站
+      const clear = x => {
+        delete x.h?.[host]; delete x.base?.[host]; delete x.bias?.[host];
+        for (const k of Object.keys(x.hs || {})) if (k.startsWith(host + '|')) delete x.hs[k];
+        for (const k of Object.keys(x.vm || {})) if (k.startsWith(host)) delete x.vm[k];
+      };
+      clear(m);
+      for (const d of Object.values(m.dev || {})) if (d && typeof d === 'object') clear(d);
       await storeSet({ model: m });
       model = m;
       resetArmed = false;

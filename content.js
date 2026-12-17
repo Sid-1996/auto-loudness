@@ -14,7 +14,7 @@
   const {
     clamp, db2lin, lin2db, msToLufs, meanOf, median,
     gatedLufs, histLufs, SCENES, REL,
-    resolveTarget, targetGain, applyLearn, biasUpdate,
+    resolveTargetForDevice, targetGain, deviceOf, deviceModelRef, modelForDevice, DEVICES, DEVICE_KEYS, applyLearn, biasUpdate,
     argmax, sceneScores, pickScene, gainTau,
     biasConfidence, switchReasonText
   } = Core;
@@ -74,12 +74,13 @@
   } catch {}
 
   const period = () => { const h = new Date().getHours(); return h >= 23 || h < 7 ? 'night' : 'day'; };
-  const baseFor = host => Core.baseFor(model, host);
+  const devKey = () => deviceOf(settings);              // 目前指定的輸出裝置（耳機／喇叭／未指定）
+  const devModel = () => modelForDevice(model, devKey()); // 這個裝置看得到的學習資料
 
   // 目標響度 = 這個網站的基準（依你的習慣推算）+ 場景修正 + 學到的偏移（全站/場景/時段/網站/網站×場景）
-  // 手動模式（音量測試頁指定）優先；實際計算在 core.js，Node 測試可以驗證
+  // 手動模式（音量測試頁指定）優先；以上全部依輸出裝置分開記住；實際計算在 core.js，Node 測試可以驗證
   function targetParts(scene) {
-    return resolveTarget({ model, settings, scene, host: location.hostname, period: period() });
+    return resolveTargetForDevice({ model, settings, device: devKey(), scene, host: location.hostname, period: period() });
   }
   const targetLufs = scene => targetParts(scene).value;
 
@@ -92,7 +93,9 @@
 
   function pruneModel(m) {
     const cap = (obj, n) => { if (!obj) return; const ks = Object.keys(obj); for (let i = 0; i < ks.length - n; i++) delete obj[ks[i]]; };
-    cap(m.vm, 200); cap(m.h, 300); cap(m.base, 300); cap(m.bias, 300); cap(m.hs, 600); cap(m.biasN, 300);
+    const one = x => { cap(x.vm, 200); cap(x.h, 300); cap(x.base, 300); cap(x.bias, 300); cap(x.hs, 600); cap(x.biasN, 300); };
+    one(m);
+    for (const d of Object.values(m.dev || {})) if (d && typeof d === 'object') one(d);
   }
 
   // 讀最新 → 修改 → 寫回（多個分頁/frame 同時寫時盡量不互相覆蓋）
@@ -112,10 +115,11 @@
   // 權重、限幅、邊界處理（單次大幅調整只學一部分）都放在 core.js，Node 測試可以驗證
   async function learn(scene, deltaDb, streak = 0) {
     if (settings.learn === false) return null; // 使用者關閉了「從調整中學習」
-    const host = location.hostname, per = period();
+    const host = location.hostname, per = period(), dev = devKey();
     let info = null;
     await updateModel(m => {
-      info = applyLearn(m, { scene, host, period: per, deltaDb, streak });
+      // 耳機／喇叭各自學；未指定裝置時就是共用的頂層資料。第一次切到該裝置時從共用資料長出來
+      info = applyLearn(deviceModelRef(m, dev), { scene, host, period: per, deltaDb, streak });
     });
     if (info) log('learned', `${scene} ${info.d > 0 ? '+' : ''}${info.d.toFixed(1)} dB${info.factor > 1 ? ` (x${info.factor})` : ''}`);
     return info;
@@ -123,10 +127,11 @@
 
   // 習慣基準：觀察你最初幾支影片「內容響度 × 你的網站音量」的中位數，作為目標響度的起點
   async function recordBaseline(L) {
-    const host = location.hostname;
-    if (model.base?.[host]?.frozen) return;
+    const host = location.hostname, dev = devKey();
+    if (devModel().base?.[host]?.frozen) return;
     await updateModel(m => {
-      const b = (m.base ||= {})[host] ||= { xs: [], v: null, frozen: false };
+      const target = deviceModelRef(m, dev);
+      const b = (target.base ||= {})[host] ||= { xs: [], v: null, frozen: false };
       if (b.frozen) return;
       b.xs.push(Math.round(L * 10) / 10);
       if (b.xs.length > 6) b.xs.shift();
@@ -1035,6 +1040,77 @@
     chrome.runtime.onMessage.addListener(msg => { if (msg?.type === 'showSetupToast') showSetupToast(); });
   } catch {}
 
+  /* ───────────── 輸出裝置（喇叭／耳機） ─────────────
+     瀏覽器不提供「現在輸出到哪個裝置」的資訊，能自動得知的只有「裝置有變動」（devicechange：
+     插拔耳機、接上藍芽、外接喇叭…）。偵測到時如果這頁正在播，就跳一個一鍵確認；選了就存
+     settings.device.cur，目標與學習資料由 core.js 的 device 系列分開記住。
+     不要求麥克風權限，也不讀裝置名稱。 */
+  let deviceChangedAt = 0;   // 最近一次 devicechange 的時間（wall clock，供彈窗比對是否已確認）
+  let devToastAt = 0;
+  async function setDevicePref(patch) {
+    try {
+      const r = await chrome.storage.local.get('settings');
+      const s = r.settings || {};
+      s.device = { ...(s.device || {}), ...patch };
+      await chrome.storage.local.set({ settings: s });
+    } catch {}
+  }
+  const setDevice = key => (DEVICES[key] ? setDevicePref({ cur: key, at: Date.now() }) : Promise.resolve());
+
+  function showDeviceToast() {
+    if (document.getElementById('__autoLoudnessDev')) return;
+    const host = document.createElement('div');
+    host.id = '__autoLoudnessDev';
+    host.style.cssText = 'all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;';
+    const root = host.attachShadow({ mode: 'closed' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`
+      .box{box-sizing:border-box;width:308px;padding:14px 16px;border-radius:12px;background:#1f2430;color:#f4f6fb;
+           font:13px/1.5 system-ui,"Noto Sans TC",sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.35)}
+      b{display:block;font-size:14px;margin-bottom:4px}
+      p{margin:0 0 10px;color:#c9cfdd}
+      .row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+      button{font:inherit;font-size:12px;border-radius:7px;border:1px solid #3a4153;background:transparent;color:inherit;padding:6px 10px;cursor:pointer}
+      button[aria-pressed="true"]{background:#2f7cf6;border-color:#2f7cf6;color:#fff}
+      button.link{border:0;padding:6px 4px;color:#9aa4b8;text-decoration:underline}
+    `);
+    root.adoptedStyleSheets = [sheet];
+    const el = (tag, props = {}, ...kids) => { const n = document.createElement(tag); Object.assign(n, props); n.append(...kids); return n; };
+    const close = () => host.remove();
+    const pick = key => { setDevice(key); close(); };
+    const buttons = DEVICE_KEYS.filter(k => k !== 'default').map(k =>
+      el('button', {
+        textContent: (k === 'headphone' ? '🎧 ' : '🔈 ') + DEVICES[k].label,
+        'aria-pressed': String(k === devKey()),
+        onclick: () => pick(k)
+      }));
+    root.append(el('div', { className: 'box' },
+      el('b', { textContent: '輸出裝置好像變了' }),
+      el('p', { textContent: '現在用什麼聽？耳機和喇叭的舒適音量會分開記住。' }),
+      el('div', { className: 'row' },
+        ...buttons,
+        el('button', { textContent: '先不用', onclick: close }),
+        el('button', { className: 'link', textContent: '不再提醒', onclick: () => { setDevicePref({ prompt: false }); close(); } }))));
+    (document.body || document.documentElement).append(host);
+    setTimeout(close, 20000);
+  }
+
+  function watchDevices() {
+    try {
+      const md = navigator.mediaDevices;
+      if (!md || typeof md.addEventListener !== 'function') return;
+      md.addEventListener('devicechange', () => {
+        deviceChangedAt = Date.now();
+        if (settings.device?.prompt === false) return;
+        const now = performance.now();
+        if (now - devToastAt < 30000) return;                       // 30 秒內不重複跳
+        if (![...active].some(e => !e.el.paused && !e.el.ended)) return; // 只有正在播的頁面才打擾
+        devToastAt = now;
+        showDeviceToast();
+      });
+    } catch {}
+  }
+
   /* ── 彈窗用的狀態查詢與快速回饋（只有有影音的 frame 會回應） ── */
   try {
     chrome.runtime.onMessage.addListener((msg, _s, send) => {
@@ -1059,7 +1135,8 @@
         return true; // 非同步回應
       }
       if (e) {
-        const host = location.hostname, b = model.base?.[host];
+        const dm = devModel();                      // 目前裝置的學習資料（未指定時＝共用）
+        const host = location.hostname, b = dm.base?.[host];
         const parts = e.offsets || targetParts(e.scene).offsets;
         const sc = sceneScores({ meta: e.meta, features: e.features() }).scores; // 原始分數（不含使用者固定／LLM 加權）
         const rank = Object.entries(sc).sort((a, b) => b[1] - a[1]);
@@ -1070,13 +1147,15 @@
           // ── 既有欄位（語意不變） ──
           scene: e.scene, target: e.O, lufs: e.lastCs, norm: e.g + lin2db(e.vC),
           locked: e.phase === 'locked', fromMemory: e.memC != null, disabled: hostDisabled(),
-          base: baseFor(host), baseN: b?.xs?.length || 0, baseFrozen: !!b?.frozen, manual: settings.target?.mode === 'manual',
+          base: Core.baseFor(dm, host), baseN: b?.xs?.length || 0, baseFrozen: !!b?.frozen, manual: targetParts(e.scene).manual,
           // ── 新增欄位（additive，供介面顯示「學到什麼、進行到哪」） ──
           gain: e.g,                      // 目前實際套用的增益 (dB)
           gainTarget: e.gT,               // 目標增益 (dB)：漸變會往這裡走
           ramping: Math.abs(e.gT - e.g) > 0.05, // 是否正在漸變
           offsets: parts,                 // 各層學到的偏移 {g,s,p,h,hs,total}
-          learnN: model.n || 0,           // 累計學到的調整次數
+          learnN: dm.n || 0,              // 累計學到的調整次數（這個裝置的）
+          device: devKey(),               // 目前指定的輸出裝置：default／speaker／headphone
+          deviceChangedAt: deviceChangedAt || 0, // 這個 frame 最近一次偵測到輸出裝置變動的時間
           learnOn: settings.learn !== false,
           calProgress: e.phase === 'locked' ? 1 : clamp(activeBlocks / CAL_BLOCKS, 0, 1), // 校準進度 0..1
           calBlocks: activeBlocks,        // 已累積的有效音訊區塊數
@@ -1122,6 +1201,7 @@
     return {
       t: Math.round(performance.now()),
       host: location.hostname,
+      device: devKey(),
       ctx: ctx ? ctx.state : 'none',
       ctxDownMs: ctxDownSince ? Math.round(performance.now() - ctxDownSince) : 0,
       deferred, skipReason,
@@ -1160,6 +1240,7 @@
   /* ── 啟動 ── */
   loadState().then(() => {
     reportAutoplay();
+    watchDevices();
     watch(document);
     const first = () => { inspect(document); setTimeout(() => inspect(document), 3500); };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', first, { once: true });

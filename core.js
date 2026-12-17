@@ -94,6 +94,64 @@
     return { value, manual, base, rel, offsets };
   }
 
+  /* ───────────── 輸出裝置（喇叭／耳機） ─────────────
+     為什麼不能「智慧判定」：Chrome 沒有麥克風權限時，enumerateDevices() 只會回一組空標籤的
+     預設裝置（實測 Chrome 158），也沒有 selectAudioOutput()；瀏覽器不告訴網頁「現在預設輸出
+     是哪一個」。能自動得知的只有「裝置有變動」（devicechange：插拔耳機、接上藍芽…），所以流程
+     是：偵測到變動 → 一鍵確認是耳機還是喇叭 → 之後分開記住各自的目標與學習資料。
+     純邏輯集中在這裡，content.js／popup.js／options.js／calibrate.js 共用，Node 測試可驗證。 */
+  const DEVICES = {
+    default:   { label: '未指定', note: '共用同一份目標與學習資料' },
+    speaker:   { label: '喇叭',   note: '筆電喇叭、外接喇叭、電視' },
+    headphone: { label: '耳機',   note: '有線耳機、藍芽耳機、耳罩式耳機' }
+  };
+  const DEVICE_KEYS = Object.keys(DEVICES);
+  const deviceOf = settings => {
+    const k = settings?.device?.cur;
+    return k && DEVICES[k] ? k : 'default';
+  };
+  // 裝置專屬的目標設定（音量測試／進階設定寫入）；沒設過就沿用共用的 settings.target
+  function targetForDevice(settings, device) {
+    const t = device && device !== 'default' ? settings?.device?.targets?.[device] : null;
+    return t || settings?.target || {};
+  }
+  // 給 resolveTarget 用的 settings 視圖：target 換成這個裝置專屬的
+  const settingsForDevice = (settings, device) => ({ ...(settings || {}), target: targetForDevice(settings, device) });
+  // 裝置專屬的學習資料視圖：有 model.dev[裝置] 就用它，否則沿用共用的頂層資料（相容舊版資料）
+  function modelForDevice(model, device) {
+    const m = model || {};
+    const d = device && device !== 'default' ? m.dev?.[device] : null;
+    return d ? { ...m, ...d } : m;
+  }
+  // 第一次切到某個裝置時，從目前的共用資料長出一份新的裝置資料（不共用物件，之後各學各的）
+  function seedDeviceModel(m) {
+    const base = {};
+    for (const [k, b] of Object.entries(m.base || {})) {
+      base[k] = { xs: [...(b?.xs || [])], v: b?.v ?? null, frozen: !!b?.frozen };
+    }
+    return {
+      g: m.g || 0, s: { ...(m.s || {}) }, p: { ...(m.p || {}) },
+      h: { ...(m.h || {}) }, hs: { ...(m.hs || {}) }, n: m.n || 0, base
+    };
+  }
+  // 取得可寫的裝置資料（不存在就建立）；未指定裝置時就是共用的那份
+  function deviceModelRef(model, device) {
+    const m = model || {};
+    if (!device || device === 'default') return m;
+    m.dev ||= {};
+    if (!m.dev[device]) m.dev[device] = seedDeviceModel(m);
+    return m.dev[device];
+  }
+  // 裝置版的 resolveTarget：目標、學習偏移、習慣基準都換成這個裝置自己的
+  function resolveTargetForDevice({ model = {}, settings = {}, device, scene, host, period }) {
+    const dev = device || deviceOf(settings);
+    return resolveTarget({
+      model: modelForDevice(model, dev),
+      settings: settingsForDevice(settings, dev),
+      scene, host, period
+    });
+  }
+
   // 目標增益：內容響度 C 要被搬到目標響度 O，並扣掉「使用者網站音量」的影響
   // vTerm = 20·log10(已認可的網站音量)，輸出因此是 O + 20·log10(v/vC)（音量鍵是相對調整）
   function targetGain(O, C, S, vTerm) {
@@ -314,6 +372,8 @@
     clamp, ramp, db2lin, lin2db, msToLufs, meanOf, median, ABS_GATE_MS,
     gatedLufs, histLufs,
     SCENES, SCENE_KEYS, REL, DEFAULT_BASE, baseFor, offsetsFor, resolveTarget, targetGain,
+    DEVICES, DEVICE_KEYS, deviceOf, targetForDevice, settingsForDevice,
+    modelForDevice, seedDeviceModel, deviceModelRef, resolveTargetForDevice,
     LEARN_W, LEARN_CLAMP, LEARN_MAX, LEARN_BIG, LEARN_HUGE,
     normalizeDelta, streakFactor, applyLearn, biasUpdate,
     RX, HOST, PATH_RULES, argmax, sceneScores,

@@ -15,7 +15,16 @@
     updateCheck: true,
     llm: { enabled: false, provider: 'ollama', endpoint: 'http://localhost:11434', model: 'qwen2.5:1.5b', apiKey: '' }
   };
-  let settings = null, model = null;
+  let settings = null, model = null, devChoice = 'default';
+
+  /* ── 輸出裝置（耳機／喇叭） ── */
+  function renderDevice() {
+    const C = window.ALCore, d = C?.DEVICES?.[devChoice];
+    $$('#devSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.dev === devChoice)));
+    $('devNote').textContent = devChoice === 'default'
+      ? '目前：未指定（所有裝置共用同一份目標與學習）。'
+      : '目前：' + (d?.label || devChoice) + '（' + (d?.note || '') + '）。它的目標響度與學習資料和別的裝置分開；第一次切過去時會從共用資料開始。';
+  }
 
   /* ── 讀取 ── */
   async function load() {
@@ -43,6 +52,10 @@
     $('relMusic').value = Number.isFinite(t.rel?.music) ? t.rel.music : 1;
     $('relAction').value = Number.isFinite(t.rel?.action) ? t.rel.action : -2;
     syncTargetMode();
+
+    devChoice = window.ALCore?.deviceOf ? window.ALCore.deviceOf(settings) : 'default';
+    $('devPrompt').checked = settings.device?.prompt !== false;
+    renderDevice();
 
     renderCounts();
     renderLearn();
@@ -96,7 +109,9 @@
       el('td', { class: 'num', text: value }));
   }
   function renderLearn() {
-    const m = model || {};
+    const C = window.ALCore;
+    const dev = C?.deviceOf ? C.deviceOf(settings) : 'default';
+    const m = C?.modelForDevice ? C.modelForDevice(model, dev) : (model || {});
     const body = $('learnBody');
     body.textContent = '';
     const total = (m.g || 0);
@@ -123,6 +138,10 @@
     body.append(row('片頭偏移', '每支影片開頭的響度偏差（下次校準會先修正）',
       Object.keys(m.bias || {}).length ? Object.entries(m.bias).map(([k, v]) => k + ' ' + signed(v)).join('　') : '—'));
     body.append(row('影片記憶', '記得幾支影片的響度，重看時直接套用', vmCount + ' 支'));
+    const devs = (model || {}).dev || {};
+    body.append(row('輸出裝置設定檔', '上表是目前裝置的資料；耳機／喇叭各自有獨立的偏移與習慣基準',
+      Object.keys(devs).length ? Object.entries(devs).map(([k, d]) =>
+        (C?.DEVICES?.[k]?.label || k) + '：學 ' + (d?.n || 0) + ' 次・全站偏移 ' + signed(d?.g || 0) + ' dB').join('　') : '—'));
     body.append(row('資料版本', '量測方式版本（升級時會自動清掉不相容的部分）', 'v' + (m.v ?? '—')));
 
     $('learnSummary').textContent =
@@ -140,6 +159,7 @@
     }
   });
   $$('input[name=targetMode]').forEach(r => r.addEventListener('change', syncTargetMode));
+  $$('#devSeg button').forEach(b => b.addEventListener('click', () => { devChoice = b.dataset.dev || 'default'; renderDevice(); }));
 
   $('checkUpdate').addEventListener('click', async () => {
     const b = $('checkUpdate');
@@ -173,8 +193,13 @@
       ? { mode: 'manual', base: Number($('base').value), rel: { music: Number($('relMusic').value), action: Number($('relAction').value) }, at: Date.now() }
       : { ...prevTarget, mode: 'auto' };
 
+    // 輸出裝置：只有真的換了才更新 at（彈窗用它判斷「裝置變動後是否已確認過」）
+    const prevDev = window.ALCore?.deviceOf ? window.ALCore.deviceOf(cur) : 'default';
+    const device = { ...(cur.device || {}), cur: devChoice, prompt: $('devPrompt').checked };
+    if (devChoice !== prevDev) device.at = Date.now();
+
     // 只覆寫這個頁面負責的欄位；其餘欄位（target 以外的 guard / learn / 任何自訂欄位…）原封不動保留
-    const next = { ...cur, disabledHosts: hosts, siteScene, target, updateCheck: $('updateOn').checked };
+    const next = { ...cur, disabledHosts: hosts, siteScene, target, device, updateCheck: $('updateOn').checked };
     next.llm = { ...(cur.llm || {}), enabled: $('llmOn').checked, provider: $('provider').value,
                  endpoint: $('endpoint').value.trim(), model: $('model').value.trim(), apiKey: $('apiKey').value };
     await storeSet({ settings: next });
@@ -186,7 +211,7 @@
 
   $('reset').addEventListener('click', async () => {
     const m = (await storeGet('model')).model || {};
-    m.g = 0; m.s = {}; m.p = {}; m.h = {}; m.hs = {}; m.base = {}; m.bias = {}; m.vm = {}; m.n = 0;
+    m.g = 0; m.s = {}; m.p = {}; m.h = {}; m.hs = {}; m.base = {}; m.bias = {}; m.vm = {}; m.n = 0; delete m.dev;
     await storeSet({ model: m });
     model = m;
     renderLearn();
