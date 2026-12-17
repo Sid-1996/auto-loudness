@@ -141,8 +141,9 @@
     <div class="grid">
       <div class="card"><h3>開頭校準、之後鎖定</h3><p>新影片在約 3 秒內校準增益就鎖定，播放中不再隨音量起伏抽動；需要時只有可關閉的護欄把誇張爆音往下壓。</p></div>
       <div class="card"><h3>BS.1770 響度量測</h3><p>K 加權、絕對與相對門檻的 LUFS 量測，得到「內容本身」的響度，而不是被網站音量影響的數字。</p></div>
-      <div class="card"><h3>目標音量由你決定</h3><p>音量測試頁播放合成測試音，調到舒服的音量存成目標；也可以直接輸入數值。</p></div>
+      <div class="card"><h3>目標音量由你決定</h3><p>音量測試頁播放測試音（人聲／爆炸等真實錄音，缺檔才用合成音），調到舒服的音量存成目標；也可以直接輸入數值。</p></div>
       <div class="card"><h3>越用越貼合</h3><p>從你手動調整音量的行為學習全站／場景／時段／網站／網站×場景的偏移，彈窗透明顯示學習進度。</p></div>
+      <div class="card"><h3>耳機／喇叭分開記住</h3><p>在彈窗選一次「現在用什麼聽」，耳機和喇叭各自記住目標與學習偏好；插拔裝置時在播放中的頁面提醒你一鍵切換。</p></div>
       <div class="card"><h3>場景辨識</h3><p>判斷人聲教學、音樂、遊戲動作、短影音並使用不同上限；可選本機 Ollama 或自訂端點，不啟用就完全不連網。</p></div>
       <div class="card"><h3>B站 換片相容</h3><p>B站 播放器內建的響度正規化會搶同一個 &lt;video&gt;；擴充以靜音替代節點讓播放器正常換片，聲音仍由本擴充輸出。</p></div>
     </div>
@@ -154,9 +155,9 @@
     <h2>怎麼運作</h2>
     <p class="sub">訊號鏈：<code>media element → GainNode → 軟限幅 → 喇叭</code>，量測分支不影響輸出。</p>
     <div class="steps">
-      <div class="step"><h3>量測內容響度</h3><p>雙聲道功率相加的 K 加權 LUFS，每 100ms 一個區塊，經絕對 −70 LUFS 與相對 −10 dB 門檻。</p></div>
+      <div class="step"><h3>量測內容響度</h3><p>雙聲道功率相加的 K 加權 LUFS，每 100ms 一個區塊；護欄用絕對 −70 LUFS 與相對 −10 dB 門檻，校準取有效區塊的中位數。</p></div>
       <div class="step"><h3>校準並鎖定</h3><p>開頭 3 秒內得到估計，鎖定後增益不再漂移；漸變用時間常數平滑，避免忽然變大聲。</p></div>
-      <div class="step"><h3>學習與護欄</h3><p>你調整音量時學習偏移；內容比預期大聲 9 dB 以上才觸發護欄，只往下壓、有冷卻時間、可關閉。</p></div>
+      <div class="step"><h3>學習與護欄</h3><p>你調整音量時學習偏移；內容比預期大聲時護欄才介入（1 秒短窗超過 7 dB 立刻下壓，3 秒長窗超過 9 dB 再確認），只往下壓、有冷卻時間、可關閉。</p></div>
     </div>
   </div>
 </section>
@@ -180,7 +181,7 @@
     <h2>畫面</h2>
     <p class="sub">深色／淺色皆支援，所有頁面共用同一套設計系統。</p>
     <div class="shots">
-      <div class="shot"><img src="assets/calibrate-dark.png" alt="音量測試頁：播放合成測試音並儲存舒適音量" loading="lazy"><span>音量測試：找出你的舒適音量</span></div>
+      <div class="shot"><img src="assets/calibrate-dark.png" alt="音量測試頁：播放測試音並儲存舒適音量" loading="lazy"><span>音量測試：找出你的舒適音量</span></div>
       <div class="shot"><img src="assets/welcome-dark.png" alt="首次安裝引導頁：自動啟動、釘選、舒適音量、無痕" loading="lazy"><span>引導頁：一次設定好</span></div>
       <div class="shot"><img src="assets/options-light.png" alt="進階設定：停用網站、LLM 分類、檢視學到的資料" loading="lazy"><span>進階設定：透明可控制</span></div>
     </div>
@@ -195,8 +196,9 @@
     <details><summary>播放中為什麼不再自動調音量？</summary><p>這是刻意設計：播放中持續變動會變成干擾。只在影片開頭校準一次並鎖定；想再調可用彈窗的「這支太大聲／太小聲」，它也會被學起來。</p></details>
     <details><summary>支援 B站（bilibili）嗎？同一分頁換片會卡住嗎？</summary><p>支援。B站 播放器內建的響度正規化會和本擴充搶同一個 &lt;video&gt;，已用 <code>mainworld.js</code> 處理這個衝突，換片與自動播放都正常。</p></details>
     <details><summary>支援 YouTube、Netflix、Disney+ 嗎？</summary><p>YouTube 可用。有 DRM 的串流服務通常會擋外部音訊接管，這類網站會自動略過，不會把聲音弄成靜音。</p></details>
-    <details><summary>會不會把資料傳到網路上？</summary><p>不會。設定、學習資料、影片記憶只存在本機。只有你主動啟用 LLM 場景分類時，才會把主機名／標題／頻道送到你自己設定的端點。</p></details>
+    <details><summary>會不會把資料傳到網路上？</summary><p>不會。設定、學習資料、影片記憶只存在本機。只有你主動啟用 LLM 場景分類時，才會把主機名／標題／頻道送到你自己設定的端點；另有版本更新檢查，只向 GitHub Releases 查詢最新版本，不傳送任何使用資料（可關閉）。</p></details>
     <details><summary>要錢嗎？</summary><p>不用。專案以 MIT License 開源，沒有廣告、沒有付費功能。</p></details>
+    <details><summary>會自動更新嗎？</summary><p>不會。擴充功能只會向 GitHub Releases 查詢是否有新版本（每 12 小時最多一次，可關閉），在工具列與彈窗提醒；下載與重新載入都由你自己決定。</p></details>
   </div>
 </section>
 </main>
