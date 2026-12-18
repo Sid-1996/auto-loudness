@@ -328,10 +328,9 @@
       this.meta = getMeta(el);
       this.metaS = sceneScores({ meta: this.meta, duration: this.meta.duration }).scores;
       this.scene = 'speech';
-      // 平順開場：從 0 dB 以 0.15 秒的時間常數落到起始值，不會「啪」一聲
-      this.gain.gain.value = 1;
-      this.gT = START_DB; this.g = 0;
-      this.gain.gain.setTargetAtTime(db2lin(START_DB), c.currentTime, 0.15);
+      // 直接從起始壓低值開始：大聲開場的第一拍就要被保護到，不能先從 0 dB 慢慢落下
+      this.gain.gain.value = db2lin(START_DB);
+      this.gT = START_DB; this.g = START_DB;
       this.setScene(argmax(this.scores()));
       this.metaDue = performance.now() + 1200; // 等標題更新後再讀一次（SPA 站台）
 
@@ -423,8 +422,11 @@
       // 換片＝新的一次：自癒狀態要歸零，否則上一支影片用掉的「最後手段」會讓下一支無法自癒
       this.lastCt = null; this.stallSince = 0; this.sawCtxDown = false;
       this.reloadTried = false; this.healStage = 0; this.healAt = 0;
-      // 換片時回到保守的起始值：平順收回去，避免前一支的大增益炸到耳朵
-      this.rampTo(START_DB, 0.2, true);
+      // 換片時直接回到保守的起始值（元素此時尚未出聲）：若慢慢回落，大聲開場的前幾拍會爆
+      const t0 = ctx.currentTime;
+      this.gain.gain.cancelScheduledValues(t0);
+      this.gain.gain.setValueAtTime(db2lin(START_DB), t0);
+      this.gT = START_DB; this.g = START_DB;
       this.tryMem();
     }
 
