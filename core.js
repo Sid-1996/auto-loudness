@@ -346,6 +346,21 @@
     return delta < 0 ? S.tauDown : S.tauUp;
   };
 
+  /* ───────────── 護欄回補 ─────────────
+     護欄下壓（gOff < 0）後不會永久殘留：距離上次觸發滿 8 秒、且內容回到鎖定估計附近
+     （drift 不超過 GUARD_DB/2 = 4.5 dB）時，每秒最多回補 1 dB，最高回到 0
+     （= 鎖定當下的增益）。絕不為正：相對鎖定值只往下，只是能慢慢回到鎖定值。 */
+  const GUARD_RECOVER_IDLE_MS = 8000;
+  const GUARD_RECOVER_DRIFT_DB = 4.5;
+  const GUARD_RECOVER_RATE = 1; // dB/秒
+  function guardRecover(gOff, { idleMs = 0, drift = 0, dtSec = 0 } = {}) {
+    if (!(gOff < 0)) return gOff;
+    if (idleMs < GUARD_RECOVER_IDLE_MS) return gOff;
+    if (drift > GUARD_RECOVER_DRIFT_DB) return gOff;
+    const dt = Math.max(0, Number(dtSec) || 0);
+    return Math.min(0, gOff + GUARD_RECOVER_RATE * dt);
+  }
+
   /* ───────────── 版本比較（更新通知用） ───────────── */
   // "v3.2.0"、"3.2"、"3.2.0-beta.1" 都能比：忽略 v 前綴與 +build，
   // 缺少的段視為 0（3.2 == 3.2.0），預發布版（-beta）比同號正式版小。
@@ -427,7 +442,7 @@
     normalizeDelta, streakFactor, applyLearn, biasUpdate,
     RX, HOST, PATH_RULES, argmax, sceneScores,
     SWITCH_MARGIN, SWITCH_MARGIN_FRESH, SWITCH_GAP, SWITCH_FRESH, SWITCH_CONFIRM, pickScene,
-    rampStep, gainTau,
+    rampStep, gainTau, guardRecover, GUARD_RECOVER_IDLE_MS, GUARD_RECOVER_DRIFT_DB, GUARD_RECOVER_RATE,
     parseVersion, compareVersions, isNewerVersion, pageKey, isWatchUrl,
     BIAS_CONF_SAMPLES, biasConfidence, SWITCH_REASON_TEXT, switchReasonText
   };

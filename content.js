@@ -15,7 +15,7 @@
     clamp, db2lin, lin2db, msToLufs, meanOf, median,
     gatedLufs, medianLufs, histLufs, SCENES, REL,
     resolveTargetForDevice, targetGain, calGain, deviceOf, deviceModelRef, modelForDevice, DEVICES, DEVICE_KEYS, applyLearn, biasUpdate,
-    LEARN_IMPLICIT_STEP,
+    LEARN_IMPLICIT_STEP, guardRecover,
     argmax, sceneScores, pickScene, gainTau, pageKey, isWatchUrl,
     biasConfidence, switchReasonText
   } = Core;
@@ -284,7 +284,8 @@
       this.g = 0;            // 目前「實際套用」的增益 (dB)（由 WebAudio 平滑後讀回來）
       this.gT = 0;           // 目標增益 (dB)：所有變更都往這裡逼近，不會瞬間跳
       this.gTau = 0.2;       // 這段漸變的時間常數
-      this.gOff = 0;         // 護欄累計下壓量（只增不減，換場景時也不會被還原）
+      this.gOff = 0;         // 護欄累計下壓量（只往下壓，可緩慢回補到鎖定值 0 為止）
+      this.recoverAt = 0;    // 上次護欄回補的時間（控制每秒最多回補 1 dB）
       this.lastT = null;
       this.lastSpec = 0;
       this.phase = 'calibrating';
@@ -415,6 +416,7 @@
       this.memC = undefined; this.vKey = null; this.vDur = NaN; this.memDur = null; this.finalized = false;
       this.isLive = false;
       this.gOff = 0;
+      this.recoverAt = 0;
       this.guardReason = null; this.guardOver = 0;
       this.volStreak = { dir: 0, n: 0, at: 0 };
       this.ignoreVolUntil = now + 1000;
@@ -805,6 +807,7 @@
           const overF = fastCs + this.g + vTerm - this.O;
           if (overF > GUARD_FAST_DB) {
             this.guardAt = now;
+            this.recoverAt = 0;
             // 下壓量以「目標增益 gT」計算：漸變中 g 還沒到位，用 g 會少壓
             const overGT = fastCs + this.gT + vTerm - this.O;
             const duck = Math.max(0, Math.min(overGT - 2, 12));
@@ -823,6 +826,7 @@
       const over = Cs + this.g + vTerm - this.O;   // 超出目標多少（與使用者的音量調整無關）
       if (over > GUARD_DB) {
         this.guardAt = now;
+        this.recoverAt = 0;
         const overT = Cs + this.gT + vTerm - this.O; // 下壓量以目標增益計算（同上）
         const duck = Math.max(overT - 3, 0);
         this.gOff = clamp(this.gOff - duck, -20, 0); // 只往下壓，且不會被換場景還原
@@ -831,6 +835,22 @@
         this.guardOver = over;
         this.guardReason = `內容比預期大聲 ${over.toFixed(1)} dB（爆音或突然變響），已下壓 ${duck.toFixed(1)} dB`;
         log('guard: lowered by', duck.toFixed(1), 'dB');
+        return;
+      }
+      // ③ 護欄回補：距上次觸發滿 8 秒、內容也回到鎖定附近時，每秒最多回補 1 dB，
+      //    最高回到 0（鎖定當下的增益）——絕不超過鎖定時的增益。
+      if (this.gOff < 0) {
+        const dtSec = this.recoverAt ? clamp((now - this.recoverAt) / 1000, 0, 1) : 0;
+        const drift = Cs - (this.estC != null ? this.estC : Cs);
+        const next = guardRecover(this.gOff, { idleMs: now - this.guardAt, drift, dtSec });
+        this.recoverAt = now;
+        if (next !== this.gOff) {
+          const was = this.gOff;
+          this.gOff = next;
+          const C = this.estC != null ? this.estC : Cs;
+          this.rampTo(this.gainTargetFor(C), 1.0);
+          log('guard recover:', was.toFixed(1), '→', next.toFixed(1), 'dB');
+        }
       }
     }
   }

@@ -15,7 +15,7 @@ const {
   db2lin, lin2db, msToLufs, gatedLufs, medianLufs, histLufs, SCENES,
   normalizeDelta, streakFactor, applyLearn, biasUpdate, offsetsFor, resolveTarget,
   targetGain, calGain, sceneScores, argmax, pickScene, rampStep, gainTau, REL, DEFAULT_BASE,
-  LEARN_IMPLICIT_STEP,
+  LEARN_IMPLICIT_STEP, guardRecover,
   biasConfidence, switchReasonText, compareVersions, isNewerVersion, pageKey, isWatchUrl
 } = Core;
 
@@ -366,6 +366,36 @@ test('gainTau：降增益快、升增益慢', () => {
   assert.equal(gainTau('speech', -1), SCENES.speech.tauDown);
   assert.equal(gainTau('speech', 1), SCENES.speech.tauUp);
   assert.ok(gainTau('speech', -1) < gainTau('speech', 1));
+});
+
+test('guardRecover：距離上次觸發未滿 8 秒不回補', () => {
+  assert.equal(guardRecover(-5.2, { idleMs: 0, drift: 0, dtSec: 1 }), -5.2);
+  assert.equal(guardRecover(-5.2, { idleMs: 7999, drift: 0, dtSec: 1 }), -5.2);
+  assert.ok(guardRecover(-5.2, { idleMs: 8000, drift: 0, dtSec: 1 }) > -5.2);
+});
+
+test('guardRecover：內容仍大聲（drift > 4.5）時不回補', () => {
+  assert.equal(guardRecover(-5.2, { idleMs: 20000, drift: 4.6, dtSec: 1 }), -5.2);
+  assert.equal(guardRecover(-5.2, { idleMs: 20000, drift: 4.5, dtSec: 0.2 }) > -5.2, true); // 門檻本身可回補
+});
+
+test('guardRecover：回補結果永遠 <= 0', () => {
+  assert.equal(guardRecover(0, { idleMs: 20000, drift: 0, dtSec: 1 }), 0);
+  assert.equal(guardRecover(1, { idleMs: 20000, drift: 0, dtSec: 1 }), 1); // 正數不是護欄狀態，原值回傳
+  let off = -0.3;
+  for (let i = 0; i < 100; i++) { off = guardRecover(off, { idleMs: 20000, drift: 0, dtSec: 0.5 }); assert.ok(off <= 0); }
+  assert.equal(off, 0);
+});
+
+test('guardRecover：從 -5.2 起 drift 回到 0 後約 6 秒內回到 0 且不震盪', () => {
+  let off = -5.2, prev = off;
+  for (let i = 0; i < 40; i++) { // 40 × 0.15 秒 = 6 秒
+    off = guardRecover(off, { idleMs: 8000 + i * 150, drift: 0, dtSec: 0.15 });
+    assert.ok(off >= prev, '應單調往 0 前進'); // 不回退、不震盪
+    assert.ok(prev - off <= 1.0 * 0.15 + 1e-9, '每秒最多回補 1 dB');
+    prev = off;
+  }
+  assert.equal(off, 0);
 });
 
 /* ───────────── 六、介面用的透明欄位 ───────────── */
