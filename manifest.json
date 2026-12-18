@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Auto Loudness",
-  "version": "3.4.0",
-  "description": "BS.1770 響度標準化（平順漸變）+ 多訊號場景辨識 + 隱式學習你的音量習慣",
+  "version": "3.4.1",
+  "description": "Calibrates each video's loudness once (BS.1770 LUFS) and locks it — no more volume jumps between videos.",
   "permissions": [
     "storage",
     "alarms"
