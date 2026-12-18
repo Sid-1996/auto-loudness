@@ -8,7 +8,7 @@
 作者（Sid）主要使用的網站是 **B站（bilibili.com）**；Chrome 版本 158、Windows。
 
 ## 產品原則（決策依據，不要違背）
-1. **開頭校準、之後鎖定**：約 3 秒內校準完就鎖定增益。使用者明確表示「播放中持續調整會變成干擾」。唯一的例外是「護欄」（相對鎖定增益只往下壓、有冷卻時間，可緩慢回補到鎖定值為止，可關閉）。
+1. **開頭校準、之後鎖定**：約 3 秒內校準完就鎖定增益。使用者明確表示「播放中持續調整會變成干擾」。例外：①「護欄」（相對鎖定增益只往下壓、有冷卻時間，可緩慢回補到鎖定值為止，可關閉）；②每支影片最多一次、約 30 秒時、僅在估計誤差 ≥ 6 dB 且偏小聲時的緩慢修正（τ=5 秒）。
 2. **目標響度由使用者掌控**：可用「音量測試」頁找出舒服的音量，或直接輸入數值；預設才是自動推算。
 3. **盡量全自動，需要權限／設定時要主動、便捷地引導**（引導頁、工具列徽章、頁內提醒、一鍵腳本、即時檢測）。
 4. **越用越貼合**：從使用者調整音量的行為學習，而且要透明（彈窗顯示基準、偏移、觀察進度）。
@@ -19,7 +19,7 @@
 |---|---|
 | `manifest.json` | MV3；權限只有 `storage` + `alarms` + `<all_urls>`（`alarms` 用於定期檢查新版本；沒有 `update_url`，Chrome 不會自動更新）；兩個 content script：`mainworld.js`（`world:"MAIN"`，先跑）與 `core.js`+`content.js`（隔離世界），皆 `document_start`、`all_frames` |
 | `mainworld.js` | **MAIN world 相容補丁**：攔截 `AudioContext.prototype.createMediaElementSource`，元素已被接走時回傳同 context 的**靜音替代節點**（gain 0），避免網站自己的音訊程式擲例外而卡死播放器 |
-| `core.js` | **純邏輯核心**（無瀏覽器 API）：響度計算（`gatedLufs` 給護欄、`medianLufs` 給校準用）、學習權重（`LEARN_IMPLICIT_STEP` 隱式步長 0.5）、目標響度、增益公式（`targetGain`／校準用的 `calGain`）、護欄回補（`guardRecover`）、場景評分與防抖動、漸變數學、版本比較（`compareVersions`/`isNewerVersion`）、輸出裝置設定檔（`DEVICES`/`deviceOf`/`targetForDevice`/`modelForDevice`/`deviceModelRef`/`resolveTargetForDevice`）、換片看門狗用的網址鍵（`pageKey`）與播放頁判斷（`isWatchUrl`）。瀏覽器掛在 `globalThis.ALCore`，Node 用 `require` 取用 |
+| `core.js` | **純邏輯核心**（無瀏覽器 API）：響度計算（`gatedLufs` 給護欄、`medianLufs` 給校準用、`histMedianLufs` 供 30 秒一次性偏小聲修正）、學習權重（`LEARN_IMPLICIT_STEP` 隱式步長 0.5）、目標響度、增益公式（`targetGain`／校準用的 `calGain`）、護欄回補（`guardRecover`）、場景評分與防抖動、漸變數學、版本比較（`compareVersions`/`isNewerVersion`）、輸出裝置設定檔（`DEVICES`/`deviceOf`/`targetForDevice`/`modelForDevice`/`deviceModelRef`/`resolveTargetForDevice`）、換片看門狗用的網址鍵（`pageKey`）與播放頁判斷（`isWatchUrl`）。瀏覽器掛在 `globalThis.ALCore`，Node 用 `require` 取用 |
 | `content.js` | **核心**，單一 IIFE（約 1200 行）：量測、校準、學習、場景辨識、接管媒體元素、`devicechange` 偵測與一鍵切換提醒、換片看門狗、彈窗/提醒訊息；純邏輯一律取用 `core.js` |
 | `background.js` | service worker：選用的 LLM 場景分類、安裝引導、工具列徽章、自動播放檢測、版本更新檢查（只提醒，不自動更新／下載） |
 | `ui.css` / `ui.js` | **共用設計系統**：色彩/圓角/間距/字階/狀態色 token、深色淺色、四個頁面共用；含刻度尺、增益條、進度條的繪製工具 |
@@ -43,7 +43,7 @@
   **例外（防炸耳）**：近 1.5 秒內沒有使用者操作（pointer/key/wheel）卻發生音量變化，代表是**網站自己改的**（TikTok／抖音的自動音量、廣告）→ 直接重新定基準（`v0 = vC = v`），輸出不受影響、也不學習；只有使用者操作造成的音量變化才是「相對調整」。
 - **平順漸變**：所有增益變更都經過 `rampTo()`（`GainNode.gain.setTargetAtTime`），以時間常數往目標逼近：降增益用場景的 `tauDown`（快，怕太吵）、升增益用 `tauUp`（慢，怕突然變大聲）；一般護欄 0.6 秒、即時護欄 0.12 秒、彈窗回饋 0.25 秒。`this.gT`＝目標增益、`this.g`＝實際套用值（每 150ms 從 `gain.gain.value` 讀回）。
 - **階段**（`this.phase`）：
-  1. `calibrating`：新影片開始時**立即**以 `START_DB=-9` 起步（建構子 `gain.value = db2lin(START_DB)`；換片 `reset()` 用 `cancelScheduledValues` + `setValueAtTime` 直接到位，不再從 0 dB 滑落），避免大聲開場前幾拍沒被保護；≥3 個區塊（0.3 秒）後給第一次估計（tc 0.25），之後小幅修正（tc 1.0）；**校準期間內容增益最多只加 `CAL_BOOST_MAX=6` dB**（片頭淡入／靜音容易被誤估成「很小聲」，猛加會炸耳）。這個上限只限制「內容增益」（`calGain()`），網站小音量的補償 `−vTerm` 全額保留（以前直接把總增益 `min(want, 6)` 會讓低網站音量時補償被吃掉）。估計量用 `medianLufs`；累積 `CAL_BLOCKS=30` 個有效區塊（> -50 LUFS，約 3 秒）後鎖定（聲音零碎時 `CAL_MAX_MS=15s` 且 ≥10 個也鎖）；**刻意不縮短**：1 秒大聲片頭在 3 秒窗只占 1/3，中位數仍會選正片，縮到 1.8 秒就會鎖在片頭（整片偏小聲 16 dB）。鎖定時記下 `estC = Cs + bias`，以 `CAL_LOCK_TAU=1.0` 秒平滑補上被上限壓住的增益，並**清空 `this.blocks`**（避免片頭音效／爆音留在護欄滾動窗造成誤觸；副作用是 `audioFeatures()` 要再 4 秒才可用，場景音訊特徵晚一輪評估）。已知限制：≥2 秒的大聲片頭仍會主導中位數，整片偏小聲（未實作「鎖後一次性校正」，屬於需放寬「3 秒後鎖定」原則的選項）；<1 秒的片頭音效會被中位數濾掉，約 4–5 秒內到位。
+  1. `calibrating`：新影片開始時**立即**以 `START_DB=-9` 起步（建構子 `gain.value = db2lin(START_DB)`；換片 `reset()` 用 `cancelScheduledValues` + `setValueAtTime` 直接到位，不再從 0 dB 滑落），避免大聲開場前幾拍沒被保護；≥3 個區塊（0.3 秒）後給第一次估計（tc 0.25），之後小幅修正（tc 1.0）；**校準期間內容增益最多只加 `CAL_BOOST_MAX=6` dB**（片頭淡入／靜音容易被誤估成「很小聲」，猛加會炸耳）。這個上限只限制「內容增益」（`calGain()`），網站小音量的補償 `−vTerm` 全額保留（以前直接把總增益 `min(want, 6)` 會讓低網站音量時補償被吃掉）。估計量用 `medianLufs`；累積 `CAL_BLOCKS=30` 個有效區塊（> -50 LUFS，約 3 秒）後鎖定（聲音零碎時 `CAL_MAX_MS=15s` 且 ≥10 個也鎖）；**刻意不縮短**：1 秒大聲片頭在 3 秒窗只占 1/3，中位數仍會選正片，縮到 1.8 秒就會鎖在片頭（整片偏小聲 16 dB）。鎖定時記下 `estC = Cs + bias`，以 `CAL_LOCK_TAU=1.0` 秒平滑補上被上限壓住的增益，並**清空 `this.blocks`**（避免片頭音效／爆音留在護欄滾動窗造成誤觸；副作用是 `audioFeatures()` 要再 4 秒才可用，場景音訊特徵晚一輪評估）。已知限制與 T7 修正：≥2 秒的大聲片頭仍會主導鎖定中位數，整片偏小聲；鎖定後約 30 秒（`histN >= 300`、`histMedianLufs` 直方圖中位數）時，若中位數比鎖定估計 `estC` 安靜 ≥ 6 dB（`diff <= -6`）、非直播、非影片記憶、使用者鎖定後未調音量／nudge 且最近 3 秒沒調音量，每支影片最多一次把 `estC` 換成中位數、`calC` 保留原值（`finalize()` 仍學得到原始片頭偏差），以 τ=5 秒緩慢 `rampTo(gainTargetFor(estC))`、增幅上限 +12 dB、`gOff` 不變（`this.corrected`，`reset()` 清除）；只有偏小聲才修正，偏大聲交給護欄。<1 秒的片頭音效會被中位數濾掉，約 4–5 秒內到位。
   2. `locked`：增益不再隨音量起伏漂移。鎖定當下記下 `lockScene`：之後 `gainTargetFor`／護欄的 `over`／回補都用 `lockScene` 的 `SCENES[...]`（`boost/cut`）與鎖定時算出的 `this.O`；場景切換（`setScene`）仍更新 `this.scene`（彈窗顯示與學習歸屬）與 `shaper.curve`，但不改 `this.O`、不 `rampTo`。`retarget()`（使用者改目標／學到新偏移）仍可讓已鎖定影片平順移動。**護欄**（`settings.guard=false` 可關，相對鎖定增益只降不升，可緩慢回補到鎖定值為止；下壓量記在 `this.gOff`，換場景不會被還原）分兩級；判斷式看的是實際輸出超出目標多少 `Cs + g + vTerm − O`，**不可加 `bias`**（鎖定增益已用 `estC = calC + bias` 算進去，再加會互相抵銷：`bias=-8` 時 +8 dB 突發完全不會觸發，`bias=+8` 時正常內容誤觸）；下壓量改用**目標增益 `gT`** 計算（`Cs + gT + vTerm − O`），漸變中 `g` 還沒到位才不會少壓：
      - 即時護欄（防炸耳）：短窗約 1 秒超出目標 `GUARD_FAST_DB=7` dB → 立刻下壓 `min(overGT − 2, 12)` dB（tc `GUARD_FAST_TAU=0.12` 秒）、冷卻 1.5 秒、使用者剛調音量 0.8 秒內不動作。
      - 一般護欄：3 秒長窗超出 `GUARD_DB=9` dB → 下壓 `overT − 3` dB（tc `GUARD_TAU=0.6` 秒）、冷卻 5 秒、使用者剛調音量 3 秒內不動作。
@@ -187,7 +187,6 @@ llmCache: { "host|title|channel": scene }
 
 ## 可能的下一步
 - 已評估但**刻意不做**（需先放寬產品原則或收益太小，使用者 2026-12-17 決定只做 P0）：
-  - 鎖定後一次性「片頭估計錯誤」校正（正片比鎖定估計安靜 ≥7 dB 持續 0.3 秒）：與「3 秒後鎖定不再變動」原則衝突。模擬顯示可救回 2–5 秒大聲片頭的整片偏小聲，但「大聲片頭→短暫安靜段→正常正片」有誤觸風險，需再調參。
   - `bias` 上限由 +8 放寬到 +12：只在安靜片頭型站台有幫助，且會改學習行為，先觀察。
   - 即時護欄窗 10 → 8/6 區塊：只快 0.2–0.3 秒，收益太小。
 - 在 YouTube 實測並依結果調整場景規則與頁面選擇器。

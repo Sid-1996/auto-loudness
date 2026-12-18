@@ -12,7 +12,7 @@ const path = require('node:path');
 const Core = require(path.join(__dirname, '..', 'core.js'));
 
 const {
-  db2lin, lin2db, msToLufs, gatedLufs, medianLufs, histLufs, SCENES,
+  db2lin, lin2db, msToLufs, gatedLufs, medianLufs, histLufs, histMedianLufs, SCENES,
   normalizeDelta, streakFactor, applyLearn, biasUpdate, offsetsFor, resolveTarget,
   targetGain, calGain, sceneScores, argmax, pickScene, rampStep, gainTau, REL, DEFAULT_BASE,
   LEARN_IMPLICIT_STEP, guardRecover,
@@ -101,6 +101,39 @@ test('histLufs：直方圖量得到接近真實的響度', () => {
   h[100] = 600;                       // -20 LUFS 所在的那一格（0.5 dB 一格）
   const r = histLufs(h, 600);
   assert.ok(Math.abs(r - (-20)) < 0.6, 'got ' + r);
+});
+
+test('histMedianLufs：不到 30 秒（histN < 300）回傳 null', () => {
+  const h = new Uint32Array(140);
+  h[108] = 299;
+  assert.equal(histMedianLufs(h, 299), null);
+  assert.equal(histMedianLufs(null, 300), null);
+});
+
+test('histMedianLufs：3 秒 -6 LUFS + 27 秒 -16 LUFS 取中位數約 -16 LUFS', () => {
+  const h = new Uint32Array(140);
+  const binOf = L => Math.min(139, Math.max(0, Math.floor((L + 70) / 0.5)));
+  h[binOf(-6)] = 30;                    // 3 秒大聲片頭
+  h[binOf(-16)] = 270;                  // 27 秒正常正片
+  const r = histMedianLufs(h, 300);
+  assert.ok(Math.abs(r - (-16)) <= 0.5, 'got ' + r);
+});
+
+test('histMedianLufs：忽略 -50 LUFS 以下的格', () => {
+  const h = new Uint32Array(140);
+  const binOf = L => Math.min(139, Math.max(0, Math.floor((L + 70) / 0.5)));
+  h[binOf(-60)] = 300;                  // 靜音／極小聲不列入中位數
+  h[binOf(-16)] = 150;
+  const r = histMedianLufs(h, 450);
+  assert.ok(Math.abs(r - (-16)) <= 0.5, 'got ' + r);
+});
+
+test('histLufs：整段功率平均仍會被大聲片頭拉高（對照 histMedianLufs）', () => {
+  const h = new Uint32Array(140);
+  const binOf = L => Math.min(139, Math.max(0, Math.floor((L + 70) / 0.5)));
+  h[binOf(-6)] = 30;
+  h[binOf(-16)] = 270;
+  assert.ok(histLufs(h, 300) > histMedianLufs(h, 300) + 1.5, 'gated average should be pulled up');
 });
 
 test('db2lin 與 lin2db 往返一致（分貝與線性平方互轉）', () => {

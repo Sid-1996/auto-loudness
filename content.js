@@ -13,7 +13,7 @@
   if (!Core) { console.error('[AutoLoudness] core.js 未載入，無法運作'); return; }
   const {
     clamp, db2lin, lin2db, msToLufs, meanOf, median,
-    gatedLufs, medianLufs, histLufs, SCENES, REL,
+    gatedLufs, medianLufs, histLufs, histMedianLufs, SCENES, REL,
     resolveTargetForDevice, targetGain, calGain, deviceOf, deviceModelRef, modelForDevice, DEVICES, DEVICE_KEYS, applyLearn, biasUpdate,
     LEARN_IMPLICIT_STEP, guardRecover,
     argmax, sceneScores, pickScene, gainTau, pageKey, isWatchUrl,
@@ -36,6 +36,9 @@
   const CAL_TAU_FIRST = 0.25; // 第一次估計：快速到位（但仍以漸變進行）
   const CAL_TAU_FINE = 1.0;   // 後續微調：慢，避免來回抽動
   const CAL_LOCK_TAU = 1.0;   // 鎖定後補上被校準上限壓住的增益：時間常數（秒）
+  const CORRECT_DIFF_DB = -6; // 30 秒一次性修正：中位數比鎖定估計安靜 ≥6 dB 才動作
+  const CORRECT_TAU = 5.0;    // 一次性修正的漸變時間常數（秒）
+  const CORRECT_BOOST_MAX = 12; // 一次性修正最多補回 12 dB
   const LIVE_MS = Math.pow(10, (-50 + 0.691) / 10); // -50 LUFS 對應的均方值（「這區塊有聲音」的門檻）
   const META_REFRESH = 15000; // SPA 站台多久重讀一次標題／標籤
   let lastGestureAt = -1e9;   // 最近一次使用者操作的時間（用來分辨「網站自己改音量」與「使用者調音量」）
@@ -290,6 +293,8 @@
       this.lastSpec = 0;
       this.phase = 'calibrating';
       this.lockScene = null;                       // 鎖定當下的場景：鎖定後所有增益計算都用它，不隨場景切換改變
+      this.lockedAt = 0;                           // 鎖定時間（判斷鎖定後有沒有調整音量／nudge）
+      this.corrected = false;                      // 約 30 秒的一次性偏小聲修正（每支影片最多一次）
       this.calStart = performance.now();
       this.firstEst = false;
       this.guardAt = 0; this.lastVolAt = 0;
@@ -403,6 +408,7 @@
       const now = performance.now();
       this.blocks = []; this.specHist = []; this.lastT = null;
       this.phase = 'calibrating'; this.lockScene = null;
+      this.lockedAt = 0; this.corrected = false;
       this.calStart = now; this.firstEst = false; this.guardAt = 0;
       this.settleUntil = now + 2000;
       this.metaDue = now + 1200;
@@ -751,7 +757,30 @@
       }
     }
 
-    // 流程：開頭校準（約 3 秒有效音訊）→ 鎖定增益，之後整段不再調整
+    // 鎖定後約 30 秒的一次性偏小聲修正（T7）：校準被 ≥2 秒大聲片頭主導時，鎖定估計會偏高、
+    // 整片輸出偏小聲。只有中位數比鎖定估計安靜 ≥6 dB、且使用者沒有在鎖定後調過音量（含 nudge）
+    // 才把 estC 換成 30 秒直方圖中位數並緩慢補回；calC 保留原值讓 finalize() 仍學得到片頭偏差。
+    maybeCorrect(now) {
+      if (this.corrected || this.isLive || this.memC != null) return;
+      if (this.histN < 300 || this.estC == null) return;      // 約 30 秒有效樣本
+      if (now - this.lastVolAt < 3000) return;                // 最近 3 秒使用者沒調音量
+      // 鎖定後有沒有調過音量或 nudge：lastVolAt 會在 onVol/nudge 更新，鎖定後才更新代表使用者動過；
+      // 另依 TODO 檢查 volStreak.n === 0（首次調整可能仍是 0，所以不能只靠它）。
+      if (this.lastVolAt > this.lockedAt || this.volStreak.n !== 0) return;
+      const Cm = histMedianLufs(this.hist, this.histN);
+      if (Cm == null) return;
+      const oldEst = this.estC;
+      const diff = Cm - oldEst;
+      if (diff > CORRECT_DIFF_DB) return;                     // 只修偏小聲；偏大聲交給護欄
+      const before = this.gainTargetFor(oldEst);
+      this.corrected = true;
+      this.estC = Cm;                                         // calC 不動
+      const want = Math.min(this.gainTargetFor(Cm), before + CORRECT_BOOST_MAX);
+      this.rampTo(want, CORRECT_TAU);
+      log('corrected', `median ${Cm.toFixed(1)} LUFS, est ${oldEst.toFixed(1)} (${diff.toFixed(1)} dB) → gain ${want.toFixed(1)} dB`);
+    }
+
+    // 流程：開頭校準（約 3 秒有效音訊）→ 鎖定增益，之後整段不再調整（T7 一次性修正除外）
     control(now) {
       if (this.phase === 'calibrating' && this.memC === undefined) this.tryMem();
       const bias = this.useBias ? (model.bias?.[location.hostname] || 0) : 0;
@@ -760,6 +789,7 @@
       if (this.phase === 'calibrating' && this.memC != null) {
         this.useBias = false;
         this.lockScene = this.scene;
+        this.lockedAt = now;
         this.rampTo(this.gainTargetFor(this.memC), 0.2, true);
         this.phase = 'locked';
         this.lastCs = this.memC;
@@ -789,6 +819,7 @@
         if (active >= CAL_BLOCKS || (now - this.calStart > CAL_MAX_MS && active >= 10)) {
           this.phase = 'locked';
           this.lockScene = this.scene;
+          this.lockedAt = now;
           this.calC = Cs; this.estC = Cs + bias;   // 鎖定時的內容響度估計（之後都用它重算增益）
           this.afterLock(Cs + bias);
           this.rampTo(this.gainTargetFor(this.estC), CAL_LOCK_TAU); // 被 CAL_BOOST_MAX 壓住的補償：平滑補上（升增益本來就慢）
@@ -799,6 +830,8 @@
         return;
       }
 
+      // 已鎖定：約 30 秒（histN ≥ 300）時的一次性偏小聲修正（每支影片最多一次）
+      this.maybeCorrect(now);
       // 已鎖定：增益不再隨音量起伏漂移。護欄：只往下、不往上，且有冷卻時間
       if (settings.guard === false || this.blocks.length < 10) return;
       const vTerm = lin2db(this.v0 ?? Math.max(vol(this.el), 0.05));

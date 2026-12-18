@@ -66,6 +66,23 @@
     return n2 ? msToLufs(s2 / n2) : null;
   }
 
+  // 整支影片的被動量測直方圖中位數（T7）：只看 > -50 LUFS 的格，回傳中位數所在格的中心 LUFS。
+  // 和功率平均不同，3 秒大聲片頭不會把 27 秒正常內容的估計拉高；至少 30 秒有效樣本（histN>=300）才算數。
+  function histMedianLufs(hist, histN) {
+    if (!hist || histN < 300) return null;
+    let total = 0;
+    const first = 40; // bin 40 中心 -49.75 LUFS（> -50）
+    for (let i = first; i < 140; i++) total += hist[i] || 0;
+    if (!total) return null;
+    const half = total / 2;
+    let acc = 0;
+    for (let i = first; i < 140; i++) {
+      acc += hist[i] || 0;
+      if (acc >= half) return -70 + (i + 0.5) * 0.5;
+    }
+    return null;
+  }
+
   /* ───────────── 場景定義 ─────────────
      o: 預設目標響度(LUFS)  tauDown/tauUp: 降/升增益的時間常數(秒)
      boost/cut: 最大增益/衰減(dB)  knee: 軟限幅起點(線性振幅) */
@@ -435,7 +452,7 @@
 
   return {
     clamp, ramp, db2lin, lin2db, msToLufs, meanOf, median, ABS_GATE_MS, LIVE_GATE_MS,
-    gatedLufs, medianLufs, histLufs,
+    gatedLufs, medianLufs, histLufs, histMedianLufs,
     SCENES, SCENE_KEYS, REL, DEFAULT_BASE, baseFor, offsetsFor, resolveTarget, targetGain, calGain,
     DEVICES, DEVICE_KEYS, deviceOf, targetForDevice, settingsForDevice,
     modelForDevice, seedDeviceModel, deviceModelRef, resolveTargetForDevice,
