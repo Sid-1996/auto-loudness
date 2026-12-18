@@ -71,7 +71,7 @@
 
 ## 送出前 Checklist
 
-1. 用 `zip` 打包擴充功能資料夾的內容（壓縮檔打開就看得到 `manifest.json`，不要多一層外層資料夾）作為上傳檔（與 GitHub Release 的 `auto-loudness-3.3.0.zip` 相同內容）。
+1. 用 `zip` 打包擴充功能資料夾的內容（壓縮檔打開就看得到 `manifest.json`，不要多一層外層資料夾）作為上傳檔（與 GitHub Release 的 `auto-loudness-3.4.0.zip` 相同內容）。
 2. Chrome Web Store Developer Dashboard → 新增項目 → 上傳 zip。
 3. 貼上上面欄位、上傳素材、填寫勾選隱私實務。
 4. 送出審查（通常數小時到數天）。
