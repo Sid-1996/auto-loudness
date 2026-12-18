@@ -15,6 +15,7 @@
     clamp, db2lin, lin2db, msToLufs, meanOf, median,
     gatedLufs, medianLufs, histLufs, SCENES, REL,
     resolveTargetForDevice, targetGain, calGain, deviceOf, deviceModelRef, modelForDevice, DEVICES, DEVICE_KEYS, applyLearn, biasUpdate,
+    LEARN_IMPLICIT_STEP,
     argmax, sceneScores, pickScene, gainTau, pageKey, isWatchUrl,
     biasConfidence, switchReasonText
   } = Core;
@@ -481,7 +482,8 @@
       const st = this.volStreak;
       st.n = (st.dir === dir && now - st.at < 120000) ? st.n + 1 : 0;
       st.dir = dir; st.at = now;
-      await learn(this.scene, delta, st.n);
+      // 隱式調整只學一半、不套用連續調整的放大（彈窗的明確表態仍走 nudge 的完整步長）
+      await learn(this.scene, delta * LEARN_IMPLICIT_STEP, 0);
       this.refreshTarget();
       this.lastVolAt = now;
     }

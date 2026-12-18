@@ -15,6 +15,7 @@ const {
   db2lin, lin2db, msToLufs, gatedLufs, medianLufs, histLufs, SCENES,
   normalizeDelta, streakFactor, applyLearn, biasUpdate, offsetsFor, resolveTarget,
   targetGain, calGain, sceneScores, argmax, pickScene, rampStep, gainTau, REL, DEFAULT_BASE,
+  LEARN_IMPLICIT_STEP,
   biasConfidence, switchReasonText, compareVersions, isNewerVersion, pageKey, isWatchUrl
 } = Core;
 
@@ -204,6 +205,14 @@ test('applyLearn：0 dB 不加計次數', () => {
   const m = {};
   applyLearn(m, { scene: 'speech', host: 'd.com', period: 'day', deltaDb: 0 });
   assert.equal(m.n, undefined);
+});
+
+test('LEARN_IMPLICIT_STEP：隱式學習步長為 0.5，6 dB 調整只讓同情境偏移移動 3 dB', () => {
+  assert.equal(LEARN_IMPLICIT_STEP, 0.5);
+  const m = {};
+  applyLearn(m, { scene: 'speech', host: 'e.com', period: 'day', deltaDb: 6 * LEARN_IMPLICIT_STEP, streak: 0 });
+  const o = offsetsFor(m, { scene: 'speech', host: 'e.com', period: 'day' });
+  assert.ok(near(o.total, 3, 0.01), 'total=' + o.total);
 });
 
 test('biasUpdate：使用 EMA 並限在正負 8 dB', () => {

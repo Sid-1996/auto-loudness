@@ -180,6 +180,9 @@
 
   /* ───────────── 學習 ───────────── */
   const LEARN_W = { g: 0.30, s: 0.15, p: 0.10, h: 0.20, hs: 0.25 }; // 一次調整分攤給 5 個層級
+  // 隱式學習（網站音量鍵）的步長：使用者調音量主要是在補償「這支影片的校準誤差」，
+  // 不是偏好改變，所以只把一半寫進目標。彈窗的明確表態（nudge）不受影響。
+  const LEARN_IMPLICIT_STEP = 0.5;
   const LEARN_CLAMP = 10;   // 每層 ±10 dB
   const LEARN_MAX = 12;     // 單次最多 ±12 dB
   const LEARN_BIG = 8;      // 超過 8 dB：多半是臨時狀況
@@ -420,7 +423,7 @@
     SCENES, SCENE_KEYS, REL, DEFAULT_BASE, baseFor, offsetsFor, resolveTarget, targetGain, calGain,
     DEVICES, DEVICE_KEYS, deviceOf, targetForDevice, settingsForDevice,
     modelForDevice, seedDeviceModel, deviceModelRef, resolveTargetForDevice,
-    LEARN_W, LEARN_CLAMP, LEARN_MAX, LEARN_BIG, LEARN_HUGE,
+    LEARN_W, LEARN_CLAMP, LEARN_MAX, LEARN_BIG, LEARN_HUGE, LEARN_IMPLICIT_STEP,
     normalizeDelta, streakFactor, applyLearn, biasUpdate,
     RX, HOST, PATH_RULES, argmax, sceneScores,
     SWITCH_MARGIN, SWITCH_MARGIN_FRESH, SWITCH_GAP, SWITCH_FRESH, SWITCH_CONFIRM, pickScene,
