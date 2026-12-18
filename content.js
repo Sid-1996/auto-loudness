@@ -867,6 +867,8 @@
   let skipReason = null;
 
   function canHook(el) {
+    // EME（DRM）保護的內容（Netflix、Disney+…）經 Web Audio 很可能輸出靜音，而且接管不可逆 → 不接管
+    if (el.mediaKeys) return false;
     // 跨來源且沒有 CORS 的媒體，接進 Web Audio 會「整個變靜音」，所以先排除
     if (el.srcObject) return true;
     const src = el.currentSrc || el.src;

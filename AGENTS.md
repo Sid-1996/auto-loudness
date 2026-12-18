@@ -161,6 +161,7 @@ llmCache: { "host|title|channel": scene }
 - **B站 已用真實瀏覽器實測**（2026-12-16：播放、校準、同分頁換片、B站 內建響度正規化衝突）。仍未實測：YouTube、鎖定準確度、護欄是否過早/過晚、音量測試的測試音（真實錄音與後備合成音）是否貼近真實影片。
 - 假設 Chromium 的元素 `volume`/`muted` 會作用在 `MediaElementSource` 輸出之前；若不成立，音量鍵相對調整的邏輯要重寫。
 - `createMediaElementSource` 無法撤銷；跨來源媒體在接管前就要排除（`canHook`）。
+- **DRM／EME 媒體不接管**：`canHook(el)` 看到 `el.mediaKeys` 為真就回 false（`skipReason` 沿用 `'unsupported'`），避免受保護內容經 Web Audio 變靜音且無法復原。非 EME 站（`el.mediaKeys` 為 `null`）行為不變；實際 EME 站是否會靜音為推論，尚未實測。
 - **順序反過來（網站先接走元素）**：本擴充的 `Engine` 會擲例外並 `skip` → 不會卡死，但那一支影片沒有本擴充的處理；3.1.2 起彈窗會說明「網站自己接管了音訊…重新整理本頁會再試一次」（`skip:'occupied'`）。
 - **`mainworld.js` 需要 Chrome 111+**（MV3 `world:"MAIN"`）；它套用到所有網站，只影響「同一個元素被重複接管」這種原本就會擲例的情形。
 - **MAIN world 腳本不會注入到已經開著的分頁**：重新載入擴充功能後，既有分頁要重新整理才會套用 `mainworld.js`。
