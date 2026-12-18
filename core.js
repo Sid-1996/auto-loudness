@@ -204,11 +204,12 @@
   const streakFactor = streak => [1, 1, 1.25, 1.5][Math.min(Math.max(streak | 0, 0), 3)];
 
   // 一次調整同時分攤給 5 個層級：同情境立刻全額生效，其他情境也會部分受益
-  function applyLearn(m, { scene, host, period, deltaDb, streak = 0 }) {
+  // step 用於隱式調整（固定 0.5）：先正規化再乘步長，才會永遠是「完整學習」的一半
+  function applyLearn(m, { scene, host, period, deltaDb, streak = 0, step = 1 }) {
     const norm = normalizeDelta(deltaDb);
     if (!norm.d) return { d: 0, factor: streakFactor(streak), big: norm.big, huge: norm.huge, clipped: norm.clipped };
     const factor = streakFactor(streak);
-    const d = clamp(norm.d * factor, -LEARN_MAX, LEARN_MAX);
+    const d = clamp(norm.d * factor * step, -LEARN_MAX, LEARN_MAX);
     m.g = clamp((m.g || 0) + d * LEARN_W.g, -LEARN_CLAMP, LEARN_CLAMP);
     m.s = m.s || {}; m.s[scene] = clamp((m.s[scene] || 0) + d * LEARN_W.s, -LEARN_CLAMP, LEARN_CLAMP);
     m.p = m.p || {}; m.p[period] = clamp((m.p[period] || 0) + d * LEARN_W.p, -LEARN_CLAMP, LEARN_CLAMP);

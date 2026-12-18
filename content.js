@@ -115,13 +115,13 @@
 
   // 一次調整同時分攤給 5 個層級：同情境立刻全額生效，其他情境也會部分受益
   // 權重、限幅、邊界處理（單次大幅調整只學一部分）都放在 core.js，Node 測試可以驗證
-  async function learn(scene, deltaDb, streak = 0) {
+  async function learn(scene, deltaDb, streak = 0, step = 1) {
     if (settings.learn === false) return null; // 使用者關閉了「從調整中學習」
     const host = location.hostname, per = period(), dev = devKey();
     let info = null;
     await updateModel(m => {
       // 耳機／喇叭各自學；未指定裝置時就是共用的頂層資料。第一次切到該裝置時從共用資料長出來
-      info = applyLearn(deviceModelRef(m, dev), { scene, host, period: per, deltaDb, streak });
+      info = applyLearn(deviceModelRef(m, dev), { scene, host, period: per, deltaDb, streak, step });
     });
     if (info) log('learned', `${scene} ${info.d > 0 ? '+' : ''}${info.d.toFixed(1)} dB${info.factor > 1 ? ` (x${info.factor})` : ''}`);
     return info;
@@ -486,8 +486,8 @@
       const st = this.volStreak;
       st.n = (st.dir === dir && now - st.at < 120000) ? st.n + 1 : 0;
       st.dir = dir; st.at = now;
-      // 隱式調整只學一半、不套用連續調整的放大（彈窗的明確表態仍走 nudge 的完整步長）
-      await learn(this.scene, delta * LEARN_IMPLICIT_STEP, 0);
+      // 隱式調整只學完整行為的一半（在 normalizeDelta 之後套用）、不套用連續調整的放大（彈窗的明確表態仍走 nudge 的完整步長）
+      await learn(this.scene, delta, 0, LEARN_IMPLICIT_STEP);
       this.refreshTarget();
       this.lastVolAt = now;
     }

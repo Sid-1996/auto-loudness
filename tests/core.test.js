@@ -207,12 +207,21 @@ test('applyLearn：0 dB 不加計次數', () => {
   assert.equal(m.n, undefined);
 });
 
-test('LEARN_IMPLICIT_STEP：隱式學習步長為 0.5，6 dB 調整只讓同情境偏移移動 3 dB', () => {
+test('LEARN_IMPLICIT_STEP：隱式學習步長為 0.5，任何幅度都恰好是完整學習的一半', () => {
   assert.equal(LEARN_IMPLICIT_STEP, 0.5);
+  for (const deltaDb of [3, 6, 10, 14, 16]) {
+    const fullM = {}, impM = {};
+    const full = applyLearn(fullM, { scene: 'speech', host: 'e.com', period: 'day', deltaDb, streak: 0 });
+    const imp = applyLearn(impM, { scene: 'speech', host: 'e.com', period: 'day', deltaDb, streak: 0, step: LEARN_IMPLICIT_STEP });
+    const fullO = offsetsFor(fullM, { scene: 'speech', host: 'e.com', period: 'day' });
+    const impO = offsetsFor(impM, { scene: 'speech', host: 'e.com', period: 'day' });
+    assert.ok(near(imp.d, full.d * 0.5, 1e-9), `delta ${deltaDb}: d=${imp.d} vs full=${full.d}`);
+    assert.ok(near(impO.total, fullO.total * 0.5, 1e-9), `delta ${deltaDb}: total=${impO.total} vs full=${fullO.total}`);
+  }
+  // 6 dB 未超過 8 dB 的縮減門檻，完整學習是 6 dB，隱式乘 0.5 → 3 dB
   const m = {};
-  applyLearn(m, { scene: 'speech', host: 'e.com', period: 'day', deltaDb: 6 * LEARN_IMPLICIT_STEP, streak: 0 });
-  const o = offsetsFor(m, { scene: 'speech', host: 'e.com', period: 'day' });
-  assert.ok(near(o.total, 3, 0.01), 'total=' + o.total);
+  applyLearn(m, { scene: 'speech', host: 'e.com', period: 'day', deltaDb: 6, streak: 0, step: LEARN_IMPLICIT_STEP });
+  assert.ok(near(offsetsFor(m, { scene: 'speech', host: 'e.com', period: 'day' }).total, 3, 1e-9));
 });
 
 test('biasUpdate：使用 EMA 並限在正負 8 dB', () => {
