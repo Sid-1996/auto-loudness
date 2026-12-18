@@ -289,6 +289,7 @@
       this.lastT = null;
       this.lastSpec = 0;
       this.phase = 'calibrating';
+      this.lockScene = null;                       // 鎖定當下的場景：鎖定後所有增益計算都用它，不隨場景切換改變
       this.calStart = performance.now();
       this.firstEst = false;
       this.guardAt = 0; this.lastVolAt = 0;
@@ -365,14 +366,16 @@
     }
     // 重新計算目標響度（目標響度由使用者掌控：手動值優先，其次是習慣基準 + 學到的偏移）
     refreshTarget() {
-      const p = targetParts(this.scene);
+      // 鎖定後場景切換只影響顯示與學習歸屬；目標響度仍用鎖定當下的場景（音量不跟著場景跳動）
+      const scene = this.phase === 'locked' && this.lockScene ? this.lockScene : this.scene;
+      const p = targetParts(scene);
       this.O = p.value;
       this.offsets = p.offsets;
       return p;
     }
     // 目前這支影片的目標增益（含護欄累計下壓量）
     gainTargetFor(C) {
-      const S = SCENES[this.scene];
+      const S = SCENES[this.phase === 'locked' && this.lockScene ? this.lockScene : this.scene];
       // v0 還沒建立（這支影片還沒真的發出聲音）→ 先用目前音量當基準，等有聲音再由 onVol/tick 定案
       const v0 = this.v0 ?? Math.max(vol(this.el), 0.05);
       return targetGain(this.O, C, S, lin2db(v0)) + this.gOff;
@@ -387,16 +390,12 @@
 
     setScene(name) {
       if (!SCENES[name]) return;
-      const changed = name !== this.scene;
       const S = SCENES[name];
       this.scene = name;
       this.shaper.curve = makeCurve(S.knee);
-      this.refreshTarget();
-      // 場景改變 → 目標響度改變 → 增益以時間常數平順逼近（不會瞬間跳變）
-      if (changed && this.phase === 'locked') {
-        const C = this.estC != null ? this.estC : this.lastCs;
-        if (C != null) this.rampTo(this.gainTargetFor(C));
-      }
+      // 校準階段場景改變 → 目標響度與增益跟著更新；鎖定後只更新顯示／學習歸屬與軟限幅曲線，
+      // 不改變用於增益的 this.O，也不 rampTo（「開頭校準、之後鎖定」）
+      if (this.phase !== 'locked') this.refreshTarget();
       log('scene →', name, `target ${this.O.toFixed(1)} LUFS`);
     }
 
@@ -404,7 +403,8 @@
       this.finalize();
       const now = performance.now();
       this.blocks = []; this.specHist = []; this.lastT = null;
-      this.phase = 'calibrating'; this.calStart = now; this.firstEst = false; this.guardAt = 0;
+      this.phase = 'calibrating'; this.lockScene = null;
+      this.calStart = now; this.firstEst = false; this.guardAt = 0;
       this.settleUntil = now + 2000;
       this.metaDue = now + 1200;
       this.llmScene = null; this.pending = null; this.wins = 0;
@@ -757,6 +757,7 @@
       // 重看同一支影片：用上次整支量到的響度，從第一秒就調好並鎖定
       if (this.phase === 'calibrating' && this.memC != null) {
         this.useBias = false;
+        this.lockScene = this.scene;
         this.rampTo(this.gainTargetFor(this.memC), 0.2, true);
         this.phase = 'locked';
         this.lastCs = this.memC;
@@ -785,6 +786,7 @@
         for (let i = 0; i < this.blocks.length; i++) if (this.blocks[i] > LIVE_MS) active++;
         if (active >= CAL_BLOCKS || (now - this.calStart > CAL_MAX_MS && active >= 10)) {
           this.phase = 'locked';
+          this.lockScene = this.scene;
           this.calC = Cs; this.estC = Cs + bias;   // 鎖定時的內容響度估計（之後都用它重算增益）
           this.afterLock(Cs + bias);
           this.rampTo(this.gainTargetFor(this.estC), CAL_LOCK_TAU); // 被 CAL_BOOST_MAX 壓住的補償：平滑補上（升增益本來就慢）
