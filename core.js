@@ -158,7 +158,7 @@
   function seedDeviceModel(m) {
     const base = {};
     for (const [k, b] of Object.entries(m.base || {})) {
-      base[k] = { xs: [...(b?.xs || [])], v: b?.v ?? null, frozen: !!b?.frozen };
+      base[k] = { xs: [...(b?.xs || [])], v: b?.v ?? null, frozen: !!b?.frozen, pendingFreeze: !!b?.pendingFreeze };
     }
     return {
       g: m.g || 0, s: { ...(m.s || {}) }, p: { ...(m.p || {}) },
@@ -235,10 +235,39 @@
     const key = `${host}|${scene}`;
     m.hs[key] = clamp((m.hs[key] || 0) + d * LEARN_W.hs, -LEARN_CLAMP, LEARN_CLAMP);
     m.n = (m.n || 0) + 1;
-    m.base = m.base || {};
-    m.base[host] = m.base[host] || { xs: [], v: null, frozen: false };
-    m.base[host].frozen = true; // 你開始手動調整後，習慣基準不再更新
+    freezeBaseline(m, host);
     return { d, factor, big: norm.big, huge: norm.huge, clipped: norm.clipped };
+  }
+
+  /* ───────────── 習慣基準 ─────────────
+     生命週期：3 筆樣本建立 v（中位數）→ 6 筆自然凍結；使用者一旦做了有效偏好調整，
+     就停止更新基準。但凍結只能發生在 v 建立之後：
+       • v 已存在 → 立刻凍結。
+       • v 尚未建立 → 只記 pendingFreeze，等 3 筆樣本算出 v 的同一階段再凍結。
+     舊版可能留下 frozen=true 且 v=null（調整發生在基準建立前），視為 pendingFreeze，
+     保留既有樣本、繼續觀察到能建立 v 為止，不讓資料永久卡死。 */
+  function freezeBaseline(m, host) {
+    m.base = m.base || {};
+    const b = (m.base[host] ||= { xs: [], v: null, frozen: false });
+    if (b.v == null) { b.frozen = false; b.pendingFreeze = true; }
+    else { b.frozen = true; b.pendingFreeze = false; }
+    return b;
+  }
+
+  // 累積一筆習慣基準樣本（內容響度 × 網站音量）。純函式：直接改傳入的 b 並回傳。
+  function baselineSample(b, L) {
+    // 已凍結且 v 有效：不再取樣；順便把舊資料可能殘留的 pending 正規化掉
+    if (b.frozen && b.v != null) { b.pendingFreeze = false; return b; }
+    if (b.frozen) { b.frozen = false; b.pendingFreeze = true; } // 舊資料修復：frozen=true, v=null
+    b.xs = b.xs || [];
+    b.xs.push(Math.round(L * 10) / 10);
+    if (b.xs.length > 6) b.xs.shift();
+    if (b.xs.length >= 3) b.v = clamp(median(b.xs), -28, -9);
+    if (b.xs.length >= 6 || (b.pendingFreeze && b.v != null)) {
+      b.frozen = true;
+      b.pendingFreeze = false; // 已真的凍結：pending 狀態不再保留
+    }
+    return b;
   }
 
   // 片頭偏差：這支影片的整體響度 − 鎖定時的估計（EMA，下次校準先修正）
@@ -457,7 +486,7 @@
     DEVICES, DEVICE_KEYS, deviceOf, targetForDevice, settingsForDevice,
     modelForDevice, seedDeviceModel, deviceModelRef, resolveTargetForDevice,
     LEARN_W, LEARN_CLAMP, LEARN_MAX, LEARN_BIG, LEARN_HUGE, LEARN_IMPLICIT_STEP,
-    normalizeDelta, streakFactor, applyLearn, biasUpdate,
+    normalizeDelta, streakFactor, applyLearn, biasUpdate, freezeBaseline, baselineSample,
     RX, HOST, PATH_RULES, argmax, sceneScores,
     SWITCH_MARGIN, SWITCH_MARGIN_FRESH, SWITCH_GAP, SWITCH_FRESH, SWITCH_CONFIRM, pickScene,
     rampStep, gainTau, guardRecover, GUARD_RECOVER_IDLE_MS, GUARD_RECOVER_DRIFT_DB, GUARD_RECOVER_RATE,

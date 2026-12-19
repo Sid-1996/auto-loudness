@@ -13,7 +13,7 @@ const Core = require(path.join(__dirname, '..', 'core.js'));
 
 const {
   db2lin, lin2db, msToLufs, gatedLufs, medianLufs, histLufs, histMedianLufs, SCENES,
-  normalizeDelta, streakFactor, applyLearn, biasUpdate, offsetsFor, resolveTarget,
+  normalizeDelta, streakFactor, applyLearn, biasUpdate, offsetsFor, resolveTarget, baselineSample, freezeBaseline,
   targetGain, calGain, sceneScores, argmax, pickScene, rampStep, gainTau, REL, DEFAULT_BASE,
   LEARN_IMPLICIT_STEP, guardRecover,
   biasConfidence, switchReasonText, compareVersions, isNewerVersion, pageKey, isWatchUrl
@@ -208,7 +208,10 @@ test('applyLearn：一次調整分攤到 5 個層級', () => {
   assert.ok(near(m.h['example.com'], 0.4), 'h=' + m.h['example.com']);
   assert.ok(near(m.hs['example.com|speech'], 0.5), 'hs=' + m.hs['example.com|speech']);
   assert.equal(m.n, 1);
-  assert.equal(m.base['example.com'].frozen, true);
+  // 基準還沒建立（v=null）時只記「等待凍結」，不可提前 frozen
+  assert.equal(m.base['example.com'].v, null);
+  assert.notEqual(m.base['example.com'].frozen, true);
+  assert.equal(m.base['example.com'].pendingFreeze, true);
 });
 
 test('applyLearn：各層級限在正負 10 dB', () => {
@@ -614,6 +617,178 @@ test('settingsForDevice：不改變原 settings，只換 target', () => {
   assert.equal(v.target.base, -22);
   assert.equal(v.learn, true);
   assert.equal(settings.target.base, undefined);
+});
+
+/* ───────────── 習慣基準：凍結生命週期（回歸測試） ───────────── */
+group('習慣基準：凍結生命週期');
+
+const baseEntry = m => m.base?.['x.com'];
+
+test('尚未建立基準時，第一次有效偏好調整不會永久凍結', () => {
+  const m = {};
+  applyLearn(m, { scene: 'speech', host: 'x.com', period: 'day', deltaDb: 2 });
+  const b = baseEntry(m);
+  assert.ok(b, '應建立基準記錄');
+  assert.equal(b.v, null);
+  assert.notEqual(b.frozen, true, 'v=null 時不得 frozen=true');
+  assert.equal(b.pendingFreeze, true);
+});
+
+test('已有有效基準時，調整後立即凍結且保留 v', () => {
+  const m = { base: { 'x.com': { xs: [-20, -19, -18], v: -19, frozen: false } } };
+  applyLearn(m, { scene: 'speech', host: 'x.com', period: 'day', deltaDb: 2 });
+  const b = baseEntry(m);
+  assert.equal(b.frozen, true);
+  assert.equal(b.v, -19);
+});
+
+test('基準未建立前調整，後續樣本達到 3 筆仍能建立 v', () => {
+  const m = {};
+  applyLearn(m, { scene: 'speech', host: 'x.com', period: 'day', deltaDb: 2 });
+  const b = baseEntry(m);
+  baselineSample(b, -22);
+  baselineSample(b, -20);
+  assert.equal(b.v, null);
+  assert.notEqual(b.frozen, true);
+  baselineSample(b, -18);
+  assert.ok(b.v != null, '第 3 筆應建立 v');
+});
+
+test('pending freeze：建立 v 的同一階段就凍結，不必再調整一次', () => {
+  const m = {};
+  applyLearn(m, { scene: 'speech', host: 'x.com', period: 'day', deltaDb: 2 });
+  const b = baseEntry(m);
+  for (const L of [-22, -20, -18]) baselineSample(b, L);
+  assert.equal(b.xs.length, 3);
+  assert.ok(near(b.v, -20));
+  assert.equal(b.frozen, true);
+  // 凍結後不再累積
+  baselineSample(b, -5);
+  assert.equal(b.xs.length, 3);
+  assert.ok(near(b.v, -20));
+});
+
+test('沒有調整時自然累積到 6 筆才凍結', () => {
+  const b = { xs: [], v: null, frozen: false };
+  for (const L of [-22, -20, -18, -19, -21, -17]) baselineSample(b, L);
+  assert.equal(b.xs.length, 6);
+  assert.ok(b.v != null);
+  assert.equal(b.frozen, true);
+});
+
+test('零值／無效調整不會觸發凍結', () => {
+  for (const deltaDb of [0, NaN, undefined]) {
+    const m = {};
+    applyLearn(m, { scene: 'speech', host: 'x.com', period: 'day', deltaDb });
+    assert.equal(baseEntry(m), undefined, 'deltaDb=' + String(deltaDb));
+  }
+});
+
+test('耳機與喇叭的基準凍結互不影響', () => {
+  const model = {};
+  const hp = deviceModelRef(model, 'headphone');
+  applyLearn(hp, { scene: 'speech', host: 'x.com', period: 'day', deltaDb: 2 });
+  assert.equal(hp.base['x.com'].pendingFreeze, true);
+  // 喇叭沒被調整過：累積到 3 筆建立 v 後不該被耳機的 pending 凍結
+  const sp = deviceModelRef(model, 'speaker');
+  const sb = (sp.base ||= {})['x.com'] ||= { xs: [], v: null, frozen: false };
+  for (const L of [-22, -20, -18]) baselineSample(sb, L);
+  assert.ok(sb.v != null);
+  assert.notEqual(sb.frozen, true);
+  // 耳機仍在等待、共用（default）也沒有被寫入
+  assert.notEqual(hp.base['x.com'].frozen, true);
+  assert.equal(model.base, undefined);
+});
+
+test('seedDeviceModel：pendingFreeze 會帶進裝置副本且互不共用', () => {
+  const model = { base: { 'x.com': { xs: [-20], v: null, frozen: false, pendingFreeze: true } } };
+  const hp = deviceModelRef(model, 'headphone');
+  assert.equal(hp.base['x.com'].pendingFreeze, true);
+  assert.notEqual(hp.base['x.com'], model.base['x.com']);
+  hp.base['x.com'].pendingFreeze = false;
+  assert.equal(model.base['x.com'].pendingFreeze, true);
+});
+
+test('舊資料 frozen=true, v=null：保留樣本、繼續觀察，建立 v 後凍結', () => {
+  const b = { xs: [-22, -20], v: null, frozen: true };
+  baselineSample(b, -18);
+  assert.equal(b.xs.length, 3);
+  assert.ok(near(b.v, -20));
+  assert.equal(b.frozen, true, '建立 v 的同一階段就凍結');
+  // 既有樣本沒有被清掉
+  assert.deepEqual(b.xs, [-22, -20, -18]);
+});
+
+test('舊資料 frozen=true, v=null：再次調整也不會把 frozen 留著', () => {
+  const m = { base: { 'x.com': { xs: [-22], v: null, frozen: true } } };
+  applyLearn(m, { scene: 'speech', host: 'x.com', period: 'day', deltaDb: 2 });
+  const b = baseEntry(m);
+  assert.notEqual(b.frozen, true);
+  assert.equal(b.pendingFreeze, true);
+  assert.deepEqual(b.xs, [-22], '不可清除既有樣本');
+});
+
+/* ───────────── 習慣基準：pendingFreeze 收尾 ───────────── */
+group('習慣基準：pendingFreeze 成功凍結後清除');
+
+test('pending freeze 建立 v 並凍結後，pendingFreeze 不再為 true', () => {
+  const m = {};
+  applyLearn(m, { scene: 'speech', host: 'x.com', period: 'day', deltaDb: 2 });
+  const b = baseEntry(m);
+  assert.equal(b.pendingFreeze, true);
+  for (const L of [-22, -20, -18]) baselineSample(b, L);
+  assert.ok(near(b.v, -20));
+  assert.equal(b.frozen, true);
+  assert.equal(b.pendingFreeze, false, '成功凍結後應清除 pending 狀態');
+});
+
+test('freezeBaseline：已有有效 v 時立即凍結，不留 pending 狀態', () => {
+  const m = { base: { 'x.com': { xs: [-20], v: -20, frozen: false, pendingFreeze: true } } };
+  const b = freezeBaseline(m, 'x.com');
+  assert.equal(b.frozen, true);
+  assert.equal(b.pendingFreeze, false);
+  // 沒有 pending 的更一般情況也一樣
+  const m2 = { base: { 'x.com': { xs: [-20], v: -20, frozen: false } } };
+  freezeBaseline(m2, 'x.com');
+  assert.notEqual(m2.base['x.com'].pendingFreeze, true);
+});
+
+test('舊資料 frozen=true, v=null 修復成功後，pending 狀態正確清除', () => {
+  const b = { xs: [-22, -20], v: null, frozen: true };
+  baselineSample(b, -18);
+  assert.ok(near(b.v, -20));
+  assert.equal(b.frozen, true);
+  assert.equal(b.pendingFreeze, false);
+});
+
+test('凍結後再次輸入樣本，不會增加 xs', () => {
+  const b = { xs: [], v: null, frozen: false };
+  baselineSample(b, -22); baselineSample(b, -20); baselineSample(b, -18);
+  freezeBaseline({ base: { 'x.com': b } }, 'x.com'); // v 已建立 → 凍結
+  const xs = [...b.xs];
+  baselineSample(b, -5);
+  baselineSample(b, -4);
+  assert.deepEqual(b.xs, xs);
+  assert.equal(b.xs.length, 3);
+});
+
+test('自然 6 筆凍結行為不變（且不殘留 pending）', () => {
+  const b = { xs: [], v: null, frozen: false };
+  for (const L of [-22, -20, -18, -19, -21, -17]) baselineSample(b, L);
+  assert.equal(b.xs.length, 6);
+  assert.ok(b.v != null);
+  assert.equal(b.frozen, true);
+  assert.notEqual(b.pendingFreeze, true);
+});
+
+test('舊資料 frozen=true、v 有值、pendingFreeze=true：只清除 pending，不動其他資料', () => {
+  const xs = [-22, -20, -18];
+  const b = { xs: [...xs], v: -20, frozen: true, pendingFreeze: true };
+  baselineSample(b, -5);
+  assert.equal(b.pendingFreeze, false);
+  assert.equal(b.frozen, true);
+  assert.equal(b.v, -20);
+  assert.deepEqual(b.xs, xs, '不得新增樣本或改動 xs');
 });
 
 /* ───────────── 換片看門狗：網址鍵 ───────────── */

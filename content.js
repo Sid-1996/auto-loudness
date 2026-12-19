@@ -12,9 +12,10 @@
   const Core = globalThis.ALCore;
   if (!Core) { console.error('[AutoLoudness] core.js 未載入，無法運作'); return; }
   const {
-    clamp, db2lin, lin2db, msToLufs, meanOf, median,
+    clamp, db2lin, lin2db, msToLufs, meanOf,
     gatedLufs, medianLufs, histLufs, histMedianLufs, SCENES, REL,
     resolveTargetForDevice, targetGain, calGain, deviceOf, deviceModelRef, modelForDevice, DEVICES, DEVICE_KEYS, applyLearn, biasUpdate,
+    baselineSample,
     LEARN_IMPLICIT_STEP, guardRecover,
     argmax, sceneScores, pickScene, gainTau, pageKey, isWatchUrl,
     biasConfidence, switchReasonText
@@ -133,15 +134,13 @@
   // 習慣基準：觀察你最初幾支影片「內容響度 × 你的網站音量」的中位數，作為目標響度的起點
   async function recordBaseline(L) {
     const host = location.hostname, dev = devKey();
-    if (devModel().base?.[host]?.frozen) return;
+    const cur = devModel().base?.[host];
+    // 只有 v 已建立且凍結才算定案；舊資料 frozen=true, v=null 會繼續觀察（見 core.js baselineSample）
+    if (cur?.frozen && cur.v != null) return;
     await updateModel(m => {
       const target = deviceModelRef(m, dev);
       const b = (target.base ||= {})[host] ||= { xs: [], v: null, frozen: false };
-      if (b.frozen) return;
-      b.xs.push(Math.round(L * 10) / 10);
-      if (b.xs.length > 6) b.xs.shift();
-      if (b.xs.length >= 3) b.v = clamp(median(b.xs), -28, -9);
-      if (b.xs.length >= 6) b.frozen = true;
+      baselineSample(b, L);
     });
   }
 
