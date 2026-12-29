@@ -16,7 +16,7 @@ const {
   normalizeDelta, streakFactor, applyLearn, biasUpdate, offsetsFor, resolveTarget, baselineSample, freezeBaseline,
   targetGain, calGain, sceneScores, argmax, pickScene, rampStep, gainTau, REL, DEFAULT_BASE,
   LEARN_IMPLICIT_STEP, guardRecover,
-  biasConfidence, switchReasonText, compareVersions, isNewerVersion, pageKey, isWatchUrl
+  biasConfidence, switchReasonText, compareVersions, isNewerVersion, pageKey, isWatchUrl, migrateModel
 } = Core;
 
 let pass = 0, fail = 0;
@@ -827,6 +827,55 @@ test('isWatchUrl：只認影片播放頁，首頁／搜尋／訊息不算', () =
   assert.equal(isWatchUrl('https://www.youtube.com/feed/history'), false);
   assert.equal(isWatchUrl(''), false);
   assert.equal(typeof isWatchUrl(null), 'boolean');
+});
+
+group('儲存遷移：model.v');
+
+test('migrateModel：已是 v2 的資料不動，回傳 false', () => {
+  const m = { v: 2, g: 1.5, base: { 'a.com': { xs: [1], v: -18, frozen: true } }, bias: { 'a.com': 1 }, vm: { k: { c: -16, d: 100 } } };
+  assert.equal(migrateModel(m), false);
+  assert.deepEqual(m.base, { 'a.com': { xs: [1], v: -18, frozen: true } });
+  assert.deepEqual(m.bias, { 'a.com': 1 });
+  assert.deepEqual(m.vm, { k: { c: -16, d: 100 } });
+});
+
+test('migrateModel：舊版清除頂層 base/bias/vm，保留偏移並設 v=2', () => {
+  const m = { g: 2, s: { speech: 1 }, p: { day: 0.5 }, h: { 'a.com': 1 }, hs: { 'a.com|speech': 0.5 }, n: 7,
+    base: { 'a.com': { xs: [1, 2], v: -18 } }, bias: { 'a.com': 2 }, vm: { k: { c: -16, d: 100 } } };
+  assert.equal(migrateModel(m), true);
+  assert.equal(m.v, 2);
+  assert.equal('base' in m, false);
+  assert.equal('bias' in m, false);
+  assert.equal('vm' in m, false);
+  assert.equal(m.g, 2);
+  assert.deepEqual(m.s, { speech: 1 });
+  assert.deepEqual(m.hs, { 'a.com|speech': 0.5 });
+  assert.equal(m.n, 7);
+});
+
+test('migrateModel：一併清除 model.dev 各裝置殘留的舊量測資料', () => {
+  const m = { g: 0, dev: {
+    speaker: { g: 1, base: { 'a.com': { xs: [1], v: -17 } }, bias: { 'a.com': 1 }, vm: { k: { c: -15, d: 80 } }, n: 3 },
+    headphone: { g: -1, s: { music: 0.5 } }
+  } };
+  assert.equal(migrateModel(m), true);
+  assert.equal('base' in m.dev.speaker, false);
+  assert.equal('bias' in m.dev.speaker, false);
+  assert.equal('vm' in m.dev.speaker, false);
+  assert.equal(m.dev.speaker.g, 1);
+  assert.equal(m.dev.speaker.n, 3);
+  assert.deepEqual(m.dev.headphone.s, { music: 0.5 });
+});
+
+test('migrateModel：缺 v 的空模型與異常輸入安全處理', () => {
+  const empty = {};
+  assert.equal(migrateModel(empty), true);
+  assert.equal(empty.v, 2);
+  assert.equal(migrateModel(null), false);
+  assert.equal(migrateModel(undefined), false);
+  const odd = { v: 1, dev: { broken: null, also: 5 } };
+  assert.equal(migrateModel(odd), true);
+  assert.equal(odd.v, 2);
 });
 
 /* ───────────── 結果 ───────────── */

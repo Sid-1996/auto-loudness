@@ -40,7 +40,7 @@
 - **響度**：K 加權 → 每 100ms 一個區塊的均方（**左右聲道功率相加**，BS.1770 做法）→ 絕對門檻 -70 LUFS、相對門檻 -10 dB（`gatedLufs`，護欄用）。校準階段改用 `medianLufs`：只看有效（> -50 LUFS）區塊取中位數（dB 域），避免短促大聲塊把平均值拉高、相對門檻反而排除正片（0.5 秒片頭音效會讓 `gatedLufs` 偏差 12 dB 以上）。區塊先除以 `v²`（網站元素音量），得到「內容本身」的響度。
 - **計時**：全域 `setInterval(150ms)` 遍歷 `active` 引擎；用 `ctx.currentTime` 差補算漏掉的樣本，分頁被節流也不會漏。
 - **增益公式**：`g = clamp(O − C, −cut, +boost) − 20·log10(v0)`。`O` 是目標響度，`C` 是內容響度，`v0` 是**這支影片第一次真的有聲音時**的網站音量（固定基準；靜音期間不記，避免開聲時被當成猛調大 → 爆音）。輸出 = `O + 20·log10(v/v0)`，所以網站音量鍵是**相對調整**，不會和 AGC 對抗，也不會被換場景／重算增益時還原。`vC` 則是「已認可的目前音量」，只用來算學習用的 dB 差。
-  **例外（防炸耳）**：近 1.5 秒內沒有使用者操作（pointer/key/wheel）卻發生音量變化，代表是**網站自己改的**（TikTok／抖音的自動音量、廣告）→ 直接重新定基準（`v0 = vC = v`），輸出不受影響、也不學習；只有使用者操作造成的音量變化才是「相對調整」。
+  **例外（防炸耳）**：近 1.5 秒內沒有使用者操作（pointer/key/wheel）卻發生音量變化，代表是**網站自己改的**（TikTok／抖音的自動音量、廣告）→ 直接重新定基準（`v0 = vC = v`），輸出不受影響、也不學習；只有使用者操作造成的音量變化才是「相對調整」。鎖定後由 `holdOutputOnSiteVol()` 立刻重算增益（網站調大 → τ=`GUARD_FAST_TAU` 快速壓回；調小 → τ=`GUARD_TAU` 較慢補回），所以網站自己 +20 dB 不會變成爆音、-20 dB 也不會突然變小聲；補償的目標增益已在安全位置時，護欄不佔用冷卻（`duck < 0.05` 直接略過）。
 - **平順漸變**：所有增益變更都經過 `rampTo()`（`GainNode.gain.setTargetAtTime`），以時間常數往目標逼近：降增益用場景的 `tauDown`（快，怕太吵）、升增益用 `tauUp`（慢，怕突然變大聲）；一般護欄 0.6 秒、即時護欄 0.12 秒、彈窗回饋 0.25 秒。`this.gT`＝目標增益、`this.g`＝實際套用值（每 150ms 從 `gain.gain.value` 讀回）。
 - **階段**（`this.phase`）：
   1. `calibrating`：新影片開始時**立即**以 `START_DB=-9` 起步（建構子 `gain.value = db2lin(START_DB)`；換片 `reset()` 用 `cancelScheduledValues` + `setValueAtTime` 直接到位，不再從 0 dB 滑落），避免大聲開場前幾拍沒被保護；≥3 個區塊（0.3 秒）後給第一次估計（tc 0.25），之後小幅修正（tc 1.0）；**校準期間內容增益最多只加 `CAL_BOOST_MAX=6` dB**（片頭淡入／靜音容易被誤估成「很小聲」，猛加會炸耳）。這個上限只限制「內容增益」（`calGain()`），網站小音量的補償 `−vTerm` 全額保留（以前直接把總增益 `min(want, 6)` 會讓低網站音量時補償被吃掉）。估計量用 `medianLufs`；累積 `CAL_BLOCKS=30` 個有效區塊（> -50 LUFS，約 3 秒）後鎖定（聲音零碎時 `CAL_MAX_MS=15s` 且 ≥10 個也鎖）；**刻意不縮短**：1 秒大聲片頭在 3 秒窗只占 1/3，中位數仍會選正片，縮到 1.8 秒就會鎖在片頭（整片偏小聲 16 dB）。鎖定時記下 `estC = Cs + bias`，以 `CAL_LOCK_TAU=1.0` 秒平滑補上被上限壓住的增益，並**清空 `this.blocks`**（避免片頭音效／爆音留在護欄滾動窗造成誤觸；副作用是 `audioFeatures()` 要再 4 秒才可用，場景音訊特徵晚一輪評估）。已知限制與 T7 修正：≥2 秒的大聲片頭仍會主導鎖定中位數，整片偏小聲；鎖定後約 30 秒（`histN >= 300`、`histMedianLufs` 直方圖中位數）時，若中位數比鎖定估計 `estC` 安靜 ≥ 6 dB（`diff <= -6`）、非直播、非影片記憶、使用者鎖定後未調音量／nudge 且最近 3 秒沒調音量，每支影片最多一次把 `estC` 換成中位數、`calC` 保留原值（`finalize()` 仍學得到原始片頭偏差），以 τ=5 秒緩慢 `rampTo(gainTargetFor(estC))`、增幅上限 +12 dB、`gOff` 不變（`this.corrected`，`reset()` 清除）；只有偏小聲才修正，偏大聲交給護欄。<1 秒的片頭音效會被中位數濾掉，約 4–5 秒內到位。
@@ -88,10 +88,10 @@
 - 第一次調整會把該網站的 `base` 標記 `frozen`（習慣基準不再更新）。
 - **片頭偏差**：播放時用 140 格直方圖（0.5 dB/格）被動量測整支影片；`finalize()` 時學 `model.bias[host]`（EMA，限 ±8，樣本 = 全片響度 − 鎖定時估計），下次校準先修正。至少 30 秒才算數。
 - **影片記憶**：`model.vm[videoKey()] = {c, d}`（全片響度、時長，上限 200）；時長吻合（±2 秒）且 ≥60 秒的影片重看時，在 metadata 載入後**立刻鎖定**，不用校準。`videoKey` = 主機 + 路徑 + 少數參數（`v/p/bvid/id`）。
-- **版本遷移**：`model.v` ≠ 2 時，清除 `base/bias/vm`（量測方式改為雙聲道功率相加），保留偏移。
+- **版本遷移**：`model.v` ≠ 2 時，`core.js` 的 `migrateModel()` 清除 `base/bias/vm`（含 `model.dev` 各裝置殘留，量測方式改為雙聲道功率相加），保留偏移。
 
 ## 場景辨識
-`metaScores`（標題/頻道/標籤的正規表達式，含簡體；網址主機判斷；`/shorts`、`/reels`、時長 < 75 秒 → short）+ 音訊特徵（人聲頻段比例、低頻比例、停頓比例、響度起伏；約 4 秒後才有）。每 5 秒評估，領先 0.6 分且連續兩次勝出才切換。可選 LLM（`background.js`，Ollama 需 `OLLAMA_ORIGINS=chrome-extension://*`）；只送主機/標題/頻道，結果快取 300 筆。`settings.siteScene[host]` 可固定場景（+100 分）。B站 選擇器 2026-12-17 用真實 Chrome 實測（`BV1XFCUzUE77`）：`#viewbox_report h1`／`h1.video-title` 標題✓、`.up-name` UP 主✓、`.tag-link`／`.video-tag-container a` 標籤✓、`meta og:description`✓。B站目前沒有實際影片簡介文字放在 `.video-desc*`（`.video-desc-container`、`.basic-desc-info` 容器存在但空的）；`.up-description` 是 UP 主簽名不是影片簡介，**不要**放進 `SEL.desc`。`SEL.desc` 仍保留舊選擇器與新容器作為後備。
+`metaScores`（標題/頻道/標籤的正規表達式，含簡體；網址主機判斷；`/shorts`、`/reels`、時長 < 75 秒 → short）+ 音訊特徵（人聲頻段比例、低頻比例、停頓比例、響度起伏；約 4 秒後才有）。每 5 秒評估，領先 0.8 分（剛切換過 30 秒內需 1.2 分）且連續兩次勝出才切換。可選 LLM（`background.js`，Ollama 需 `OLLAMA_ORIGINS=chrome-extension://*`）；只送主機/標題/頻道，結果快取 300 筆。`settings.siteScene[host]` 可固定場景（+100 分）。B站 選擇器 2026-12-17 用真實 Chrome 實測（`BV1XFCUzUE77`）：`#viewbox_report h1`／`h1.video-title` 標題✓、`.up-name` UP 主✓、`.tag-link`／`.video-tag-container a` 標籤✓、`meta og:description`✓。B站目前沒有實際影片簡介文字放在 `.video-desc*`（`.video-desc-container`、`.basic-desc-info` 容器存在但空的）；`.up-description` 是 UP 主簽名不是影片簡介，**不要**放進 `SEL.desc`。`SEL.desc` 仍保留舊選擇器與新容器作為後備。
 
 ## 儲存結構（`chrome.storage.local`）
 ```
@@ -176,7 +176,7 @@ llmCache: { "host|title|channel": scene }
 - 沒有建置流程：直接改檔，到 `chrome://extensions` 按「重新載入」，再重新整理分頁。
 - 內容腳本日誌：DevTools Console 過濾 `[AutoLoudness]`（`hooked`、`scene →`、`locked`、`guard`、`learned`、`skip`）。
   其中 `網站重複接管同一個媒體元素 → 使用靜音替代節點` 來自 `mainworld.js`（MAIN world，頁面 Console 可見）：出現它是**正常**的，代表「本擴充先接管、網站（例如 B站 的響度正規化）拿到靜音替代節點」，沒有它反而可能代表順序反過來。
-- 修改 `content.js` 後務必跑 `node --check content.js`；它是單一 IIFE，新增功能請沿用現有的區段註解（`/* ── … ── */`）。
+- 修改 `content.js` 後務必跑 `node --check content.js`；它是單一 IIFE，新增功能請沿用現有的區段註解（`/* ── … ── */`）。程式碼規範與 Review 檢查清單見 `docs/code-style-and-review-checklist.md`（改程式／審查前先看）。
 - 查「擴充功能到底有沒有作用」：Console 過濾 `[AutoLoudness]`（`hooked` / `locked` / `ctx →` / `heal:`），或直接打 `__ALD()`。
 - **跨世界診斷橋**（自動化工具看不到隔離世界的 console 時用）：網址加上 `#ald-debug` 後，在頁面 main world 執行 `window.postMessage({type:'ald-status-probe'},'*')`，content script 會回傳 `{type:'ald-status', ...diagSnapshot()}`（含 `v0dB`、`volume`、`contentLufs`、`estLufs`、`targetLufs`、`outputLufs`、`guardOff`、`stallMs` 等）。沒有 `#ald-debug` 時完全不回應，一般使用者不受影響。
 - 改完檔案一定要在 `chrome://extensions` 按「重新載入」，否則 Chrome 還是跑舊碼。

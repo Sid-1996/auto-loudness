@@ -1,4 +1,4 @@
-// Auto Loudness v3.1 — 純邏輯核心（不含任何瀏覽器 API）
+// Auto Loudness v3.4.2 — 純邏輯核心（不含任何瀏覽器 API）
 // 這份檔案同時被兩個地方使用：
 //   1) 內容腳本：依 manifest.json 的順序先載入 core.js，再載入 content.js（取用 globalThis.ALCore）
 //   2) Node 測試：require('../core.js')（tests/core.test.js）
@@ -275,6 +275,21 @@
     return clamp(prev == null ? sample * 0.5 : prev * 0.7 + sample * 0.3, -8, 8);
   }
 
+  /* ───────────── 儲存遷移（model.v） ─────────────
+     量測改為左右聲道功率相加（BS.1770）後，舊版量到的內容響度資料（base/bias/vm）作廢，
+     偏好偏移（g/s/p/h/hs）保留。裝置資料 model.dev 是後來才加的：若舊格式殘留，也要一併清掉
+     其中的 base，否則升級後第一支影片會拿舊量測值當習慣基準。回傳 true 表示有改動。 */
+  function migrateModel(m) {
+    if (!m || typeof m !== 'object' || m.v === 2) return false;
+    delete m.base; delete m.bias; delete m.vm;
+    for (const d of Object.values(m.dev || {})) {
+      if (!d || typeof d !== 'object') continue;
+      delete d.base; delete d.bias; delete d.vm;
+    }
+    m.v = 2;
+    return true;
+  }
+
   /* ───────────── 場景辨識（多訊號） ───────────── */
   const RX = {
     music: /\b(mv|m\/v|official (audio|video|music)|lyrics?|ost|soundtrack|playlist|lo-?fi|remix|album|live session|piano|acoustic|feat\.?)\b|歌詞|歌词|歌曲|音樂|音乐|純音樂|纯音乐|演唱會|演唱会|翻唱|專輯|专辑|舞蹈|宅舞|鋼琴|钢琴|混剪/i,
@@ -486,7 +501,7 @@
     DEVICES, DEVICE_KEYS, deviceOf, targetForDevice, settingsForDevice,
     modelForDevice, seedDeviceModel, deviceModelRef, resolveTargetForDevice,
     LEARN_W, LEARN_CLAMP, LEARN_MAX, LEARN_BIG, LEARN_HUGE, LEARN_IMPLICIT_STEP,
-    normalizeDelta, streakFactor, applyLearn, biasUpdate, freezeBaseline, baselineSample,
+    normalizeDelta, streakFactor, applyLearn, biasUpdate, freezeBaseline, baselineSample, migrateModel,
     RX, HOST, PATH_RULES, argmax, sceneScores,
     SWITCH_MARGIN, SWITCH_MARGIN_FRESH, SWITCH_GAP, SWITCH_FRESH, SWITCH_CONFIRM, pickScene,
     rampStep, gainTau, guardRecover, GUARD_RECOVER_IDLE_MS, GUARD_RECOVER_DRIFT_DB, GUARD_RECOVER_RATE,

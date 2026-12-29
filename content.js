@@ -1,4 +1,4 @@
-// Auto Loudness v3.1 — content script（每個 frame 各跑一份）
+// Auto Loudness v3.4.2 — content script（每個 frame 各跑一份）
 // 訊號鏈：media element → GainNode(AGC) → WaveShaper(軟限幅) → destination
 //         └→ K-weighting → Analyser（響度量測，前饋式，不會和你的音量鍵打架）
 (() => {
@@ -15,7 +15,7 @@
     clamp, db2lin, lin2db, msToLufs, meanOf,
     gatedLufs, medianLufs, histLufs, histMedianLufs, SCENES, REL,
     resolveTargetForDevice, targetGain, calGain, deviceOf, deviceModelRef, modelForDevice, DEVICES, DEVICE_KEYS, applyLearn, biasUpdate,
-    baselineSample,
+    baselineSample, migrateModel,
     LEARN_IMPLICIT_STEP, guardRecover,
     argmax, sceneScores, pickScene, gainTau, pageKey, isWatchUrl,
     biasConfidence, switchReasonText
@@ -65,7 +65,7 @@
       settings = { ...settings, ...(r.settings || {}) };
       model = r.model || {};
       if (model.v !== 2) { // 量測改為左右聲道功率相加（BS.1770），舊的內容響度資料作廢，偏好偏移保留
-        await updateModel(m => { delete m.base; delete m.bias; delete m.vm; m.v = 2; });
+        await updateModel(m => { migrateModel(m); });
       }
     } catch { /* 擴充功能剛更新，忽略 */ }
   }
@@ -296,7 +296,8 @@
       this.corrected = false;                      // 約 30 秒的一次性偏小聲修正（每支影片最多一次）
       this.calStart = performance.now();
       this.firstEst = false;
-      this.guardAt = 0; this.lastVolAt = 0;
+      this.guardAt = 0;
+      this.lastVolAt = 0; // 使用者最後一次「真的在調音量」的時間（網站自行改音量不算，見 onVol）
       this.hist = new Uint32Array(140); this.histN = 0;
       this.calC = null; this.estC = null; this.finalized = false; this.useBias = true;
       this.memC = undefined; this.vKey = null; this.vDur = NaN; this.memDur = null;
@@ -449,7 +450,6 @@
     onVol() {
       if (hostDisabled()) return;
       const now = performance.now();
-      this.lastVolAt = now;
       const v = vol(this.el);
       if (v < 0.02) {                                     // 靜音／近零：不學，也不更新已認可的音量
         clearTimeout(this.volTimer); this.volTimer = 0;
@@ -461,18 +461,43 @@
         log('v0 建立於', lin2db(this.v0).toFixed(1), 'dB');
         return;
       }
-      if (now < this.settleUntil) { this.vC = Math.max(v, 0.05); this.v0 = this.vC; return; }
-      // 網站自己改音量（近 1.5 秒內沒有使用者操作）→ 把它當成新的基準，而不是「使用者調音量」。
-      // 否則網站（TikTok、抖音、廣告…）一次 +20 dB 的內部調整會直接放大到耳機裡。
-      if (now - lastGestureAt > 1500) {
-        const d = lin2db(v / this.vC);
-        this.v0 = this.vC = Math.max(v, 0.05);
-        this.settleUntil = now + 800;                     // 後續網站還可能接著調，先忽略一段
-        if (Math.abs(d) > 0.5) log('網站自行改音量', d.toFixed(1), 'dB → 重新定基準（不學）');
+      if (now < this.settleUntil) {                       // 起始／剛換基準的緩衝期：只跟隨音量，不學習
+        const prev = this.v0;
+        this.vC = Math.max(v, 0.05); this.v0 = this.vC;
+        this.holdOutputOnSiteVol(prev);
         return;
       }
+      // 網站自己改音量（近 1.5 秒內沒有使用者操作）→ 把它當成新的基準，而不是「使用者調音量」。
+      // 否則網站（TikTok、抖音、廣告…）一次 +20 dB 的內部調整會直接放大到耳機裡。
+      // 這條路徑「不更新 lastVolAt」：護欄與 30 秒修正才不會把網站的調整誤判成使用者剛調過而白白讓路。
+      // 鎖定後也會立刻重算增益把輸出拉回目標（見 holdOutputOnSiteVol）：網站自己調大或調小，
+      // 聽到的音量都維持在鎖定的目標，不跟著忽大忽小，也不會變成爆音。
+      if (now - lastGestureAt > 1500) {
+        const prev = this.v0;
+        const d = lin2db(v / this.vC);
+        this.v0 = this.vC = Math.max(v, 0.05);
+        this.settleUntil = now + 800;                     // 後續網站還可能接著調，先忽略一段（不學習）
+        this.holdOutputOnSiteVol(prev);
+        if (Math.abs(d) > 0.5) log('網站自行改音量', d.toFixed(1), 'dB → 重新定基準並維持輸出（不學）');
+        return;
+      }
+      this.lastVolAt = now;                               // 確認是使用者操作：拖曳中也持續更新，護欄才不會中途介入
       clearTimeout(this.volTimer);
       this.volTimer = setTimeout(() => this.commitVol(), 700); // 拖滑桿會連發，停手 0.7 秒才結算
+    }
+    /* ── 網站自行改音量時，鎖定後仍維持目標輸出 ──
+       校準階段每個 tick 都用新的 v0 重算增益，輸出本來就不受影響；鎖定階段不會重算，
+       不補償的話：網站把元素音量 +20 dB → 原封不動放大到耳機（爆音）；-20 dB → 突然變小聲。
+       這裡把增益平順移到「以新 v0 計算的鎖定增益」：
+         ・網站調大 → 快速壓回（τ = GUARD_FAST_TAU，怕爆音）
+         ・網站調小 → 較慢補回（τ = GUARD_TAU，怕突兀）
+       gOff（護欄下壓量）照常計入，回補節奏不變；使用者的手勢調整走的是 vC（相對音量），不走這裡。 */
+    holdOutputOnSiteVol(prevV0) {
+      if (this.phase !== 'locked') return;
+      const C = this.estC != null ? this.estC : this.lastCs;
+      if (C == null || !(prevV0 > 0) || !(this.v0 > 0)) return;
+      const raised = this.v0 > prevV0 * 1.0001;           // 網站把音量調大 → 增益要往下壓
+      this.rampTo(this.gainTargetFor(C), raised ? GUARD_FAST_TAU : GUARD_TAU, true);
     }
     async commitVol() {
       this.volTimer = 0;
@@ -842,11 +867,13 @@
         if (fastCs != null) {
           const overF = fastCs + this.g + vTerm - this.O;
           if (overF > GUARD_FAST_DB) {
-            this.guardAt = now;
-            this.recoverAt = 0;
             // 下壓量以「目標增益 gT」計算：漸變中 g 還沒到位，用 g 會少壓
             const overGT = fastCs + this.gT + vTerm - this.O;
             const duck = Math.max(0, Math.min(overGT - 2, 12));
+            // 目標增益已在安全位置（例如網站自行改音量後正在補償、g 還沒跟上）→ 不佔用冷卻
+            if (duck < 0.05) return;
+            this.guardAt = now;
+            this.recoverAt = 0;
             this.gOff = clamp(this.gOff - duck, -20, 0);
             this.rampTo(this.gainTargetFor(this.estC != null ? this.estC : fastCs), GUARD_FAST_TAU, true);
             this.guardOver = overF;
@@ -861,10 +888,11 @@
       if (now - this.guardAt < 5000 || now - this.lastVolAt < 3000) return;
       const over = Cs + this.g + vTerm - this.O;   // 超出目標多少（與使用者的音量調整無關）
       if (over > GUARD_DB) {
-        this.guardAt = now;
-        this.recoverAt = 0;
         const overT = Cs + this.gT + vTerm - this.O; // 下壓量以目標增益計算（同上）
         const duck = Math.max(overT - 3, 0);
+        if (duck < 0.05) return;                     // 目標增益已安全（同上），不佔用冷卻
+        this.guardAt = now;
+        this.recoverAt = 0;
         this.gOff = clamp(this.gOff - duck, -20, 0); // 只往下壓，且不會被換場景還原
         const C = this.estC != null ? this.estC : Cs;
         this.rampTo(this.gainTargetFor(C), GUARD_TAU);
@@ -998,6 +1026,10 @@
   const queue = new Set();
   let qTimer = 0;
   const enqueue = n => {
+    if (n.isConnected === false) return;
+    // 祖先已在佇列裡就不必再排（整棵子樹稍後會被 inspect 一次）；新排入的是祖先時，把子孫從佇列移除
+    for (const q of queue) if (q === n || q.contains?.(n)) return;
+    for (const q of [...queue]) if (n.contains?.(q)) queue.delete(q);
     queue.add(n);
     if (qTimer) return;
     qTimer = setTimeout(() => {
@@ -1015,25 +1047,26 @@
     }).observe(root, { childList: true, subtree: true });
   }
   function adopt(root) { if (!watched.has(root)) { watch(root); inspect(root); } }
+  // 一次 querySelectorAll('*') 同時找影音元素與 open shadow root（以前分兩次掃描，DOM 頻繁的頁面成本翻倍）
   function inspect(node) {
     if (node.nodeType === 1) {
-      if (node.shadowRoot) adopt(node.shadowRoot);
       if (node.matches?.('video,audio') && !node.paused) maybeHook(node);
+      if (node.shadowRoot) adopt(node.shadowRoot);
     }
-    node.querySelectorAll?.('video,audio').forEach(m => { if (!m.paused) maybeHook(m); });
-    node.querySelectorAll?.('*').forEach(x => { if (x.shadowRoot) adopt(x.shadowRoot); });
+    if (!node.querySelectorAll) return;
+    for (const x of node.querySelectorAll('*')) {
+      if (x.shadowRoot) adopt(x.shadowRoot);
+      else if ((x.tagName === 'VIDEO' || x.tagName === 'AUDIO') && !x.paused) maybeHook(x);
+    }
   }
 
   window.addEventListener('pagehide', () => { for (const e of all) e.finalize(); });
 
-  /* ── SPA 站台（B站／YouTube）：換頁不會重新載入文件，用網址變化觸發重讀標題／標籤 ── */
+  /* ── SPA 站台（B站／YouTube）：換頁不會重新載入文件，用網址變化觸發重讀標題／標籤 ──
+     不在隔離世界覆寫 history.pushState／replaceState：內容腳本與頁面各自持有 DOM 包裝，
+     這裡的覆寫攔不到頁面自己的呼叫（寫了也沒用，還可能讓 lastUrl 提早更新而跳過重新讀取語意）。
+     統一由全域計時器每 150ms 比對 location.href 觸發（見下方 setInterval），延遲最多 150ms。 */
   let lastUrl = location.href;
-  try {
-    const push = history.pushState, rep = history.replaceState;
-    history.pushState = function (...a) { const r = push.apply(this, a); lastUrl = location.href; wdArm(); return r; };
-    history.replaceState = function (...a) { const r = rep.apply(this, a); lastUrl = location.href; wdArm(); return r; };
-    addEventListener('popstate', () => { lastUrl = location.href; wdArm(); });
-  } catch {}
 
   /* ── 換片看門狗：SPA 網址換了，但標題與影片還停在上一支（例：B站 換片卡死）──
      只在「影片播放頁 → 另一支影片播放頁」且當時真的有影片在播時啟動，避免導到首頁／訊息等
