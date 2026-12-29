@@ -3,11 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0e15">
 <title>Auto Loudness — 自動響度標準化・自動音量調整 Chrome 擴充</title>
 <meta name="description" content="Auto Loudness 是免費開源的 Chrome 擴充：影片開頭自動校準音量、之後鎖定，不再忽大忽小。以 BS.1770 響度量測（LUFS）與你的聽感習慣學習，支援 B站、YouTube 與任何有影片的網站。">
 <meta name="keywords" content="自動音量調整, 響度標準化, 音量平衡, 音量忽大忽小, LUFS, BS.1770, Chrome 擴充, bilibili 音量, YouTube 音量, loudness normalization, auto volume, volume equalizer">
 <link rel="canonical" href="https://sid-1996.github.io/auto-loudness/">
 <link rel="icon" href="assets/icon128.png">
+<link rel="preload" as="image" href="assets/popup-dark.webp" fetchpriority="high">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Auto Loudness">
 <meta property="og:locale" content="zh_TW">
@@ -17,15 +20,18 @@
 <meta property="og:image" content="https://sid-1996.github.io/auto-loudness/assets/social-preview.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="Auto Loudness 工具列彈窗：已校準、目標響度、增益與舒適區">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Auto Loudness — 自動響度標準化 Chrome 擴充">
 <meta name="twitter:description" content="影片開頭自動校準音量、之後鎖定，不再忽大忽小。免費開源。">
 <meta name="twitter:image" content="https://sid-1996.github.io/auto-loudness/assets/social-preview.png">
+<meta name="twitter:image:alt" content="Auto Loudness 工具列彈窗：已校準、目標響度、增益與舒適區">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Auto Loudness",
+  "softwareVersion": "3.4.2",
   "operatingSystem": "Chrome 111+ (Windows, macOS, Linux)",
   "applicationCategory": "BrowserApplication",
   "description": "自動響度標準化 Chrome 擴充：影片開頭自動校準音量、之後鎖定，以 BS.1770 響度量測並學習使用者的聽感習慣。",
@@ -34,6 +40,13 @@
   "codeRepository": "https://github.com/Sid-1996/auto-loudness",
   "license": "https://opensource.org/licenses/MIT",
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "TWD" },
+  "featureList": [
+    "開頭約 3 秒校準 BS.1770 LUFS 並鎖定增益",
+    "鎖定後網站自行改音量時自動反向補償，維持目標輸出",
+    "可關閉的護欄壓下突然爆音",
+    "從音量調整學習個人偏好，耳機與喇叭分開記錄",
+    "場景辨識與 B站 換片相容"
+  ],
   "inLanguage": "zh-Hant"
 }
 </script>
@@ -69,7 +82,7 @@
   .btn.s:hover{text-decoration:none;border-color:#3a4b6d}
   .meta{color:var(--dim);font-size:13px}
   .hero-shot{text-align:center}
-  .hero-shot img{width:260px;max-width:100%;max-height:560px;object-fit:cover;object-position:top;border-radius:16px;border:1px solid var(--line);box-shadow:0 24px 60px rgba(0,0,0,.5)}
+  .hero-shot img{width:min(280px,72vw);max-height:560px;object-fit:cover;object-position:top;border-radius:16px;border:1px solid var(--line);box-shadow:0 24px 60px rgba(0,0,0,.5)}
   section{padding:56px 0;border-top:1px solid var(--line)}
   h2{font-size:28px;margin:0 0 8px}
   .sub{color:var(--sub);margin:0 0 28px}
@@ -88,7 +101,7 @@
   .shots{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
   @media(max-width:760px){.shots{grid-template-columns:1fr}}
   .shot{text-align:center}
-  .shot img{width:100%;max-height:420px;object-fit:cover;object-position:top;border-radius:14px;border:1px solid var(--line);background:#fff}
+  .shot img{width:100%;height:auto;display:block;border-radius:14px;border:1px solid var(--line);background:#0b0e15}
   .shot span{display:block;margin-top:8px;color:var(--sub);font-size:14px}
   details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 20px;margin-bottom:10px}
   summary{cursor:pointer;font-weight:700}
@@ -135,10 +148,10 @@
       <a class="btn p" href="https://github.com/Sid-1996/auto-loudness/releases/latest">下載最新版（GitHub Releases）</a>
       <a class="btn s" href="https://github.com/Sid-1996/auto-loudness">在 GitHub 看原始碼</a>
     </div>
-    <div class="meta">需求：Chrome 111 以上 · 所有資料只存在本機 · 沒有廣告、沒有追蹤</div>
+    <div class="meta">最新版 v3.4.2 · 需求：Chrome 111 以上 · 所有資料只存在本機 · 沒有廣告、沒有追蹤</div>
   </div>
   <div class="hero-shot">
-    <img src="assets/popup-dark.png" alt="Auto Loudness 工具列彈窗：即時響度、目標響度、增益與學習進度">
+    <img src="assets/popup-dark.webp" width="680" height="1200" fetchpriority="high" decoding="async" alt="Auto Loudness 工具列彈窗：即時響度、目標響度、增益與學習進度">
   </div>
 </div>
 
@@ -165,7 +178,7 @@
     <div class="steps">
       <div class="step"><h3>量測內容響度</h3><p>雙聲道功率相加的 K 加權 LUFS，每 100ms 一個區塊；護欄用絕對 −70 LUFS 與相對 −10 dB 門檻，校準取有效區塊的中位數。</p></div>
       <div class="step"><h3>校準並鎖定</h3><p>開頭 3 秒內得到估計，鎖定後增益不再漂移；漸變用時間常數平滑，避免忽然變大聲。</p></div>
-      <div class="step"><h3>學習與護欄</h3><p>你調整音量時學習偏移；內容比預期大聲時護欄才介入（1 秒短窗超過 7 dB 立刻下壓，3 秒長窗超過 9 dB 再確認），只往下壓、有冷卻時間、可關閉。</p></div>
+      <div class="step"><h3>學習與護欄</h3><p>你調整音量時學習偏移；內容比預期大聲時護欄才介入（1 秒短窗超過 7 dB 立刻下壓，3 秒長窗超過 9 dB 再確認），只往下壓、有冷卻時間、可關閉。若網站自己改音量（自動音量、廣告），鎖定後會反向補償增益，讓聽到的音量維持不變。</p></div>
     </div>
   </div>
 </section>
@@ -180,7 +193,7 @@
       <li>點「載入未封裝項目」，選擇剛剛解壓縮的資料夾。</li>
       <li>重新整理有影片的頁面並開始播放；第一次可依引導頁設定「開頭全自動」。</li>
     </ol>
-    <p class="meta">修改檔案後請到 <code>chrome://extensions</code> 按「重新載入」，再重新整理分頁。</p>
+    <p class="meta">修改檔案後請到 <code>chrome://extensions</code> 按「重新載入」，再重新整理分頁。本擴充沒有 <code>update_url</code>，Chrome 不會自動更新，請自行下載新 zip。</p>
   </div>
 </section>
 
@@ -189,9 +202,9 @@
     <h2>畫面</h2>
     <p class="sub">深色／淺色皆支援，所有頁面共用同一套設計系統。點圖片可放大檢視。</p>
     <div class="shots">
-      <div class="shot"><img src="assets/calibrate-dark.png" alt="音量測試頁：播放測試音並儲存舒適音量" loading="lazy"><span>音量測試：找出你的舒適音量</span></div>
-      <div class="shot"><img src="assets/welcome-dark.png" alt="首次安裝引導頁：自動啟動、釘選、舒適音量、無痕" loading="lazy"><span>引導頁：一次設定好</span></div>
-      <div class="shot"><img src="assets/options-light.png" alt="進階設定：停用網站、LLM 分類、檢視學到的資料" loading="lazy"><span>進階設定：透明可控制</span></div>
+      <div class="shot"><img src="assets/calibrate-dark.webp" width="900" height="600" decoding="async" loading="lazy" alt="音量測試頁：播放測試音並儲存舒適音量"><span>音量測試：找出你的舒適音量</span></div>
+      <div class="shot"><img src="assets/welcome-dark.webp" width="900" height="600" decoding="async" loading="lazy" alt="首次安裝引導頁：自動啟動、釘選、舒適音量、無痕"><span>引導頁：一次設定好</span></div>
+      <div class="shot"><img src="assets/options-light.webp" width="900" height="600" decoding="async" loading="lazy" alt="進階設定：停用網站、LLM 分類、檢視學到的資料"><span>進階設定：透明可控制</span></div>
     </div>
   </div>
 </section>
@@ -202,6 +215,7 @@
     <p class="sub">更多圖文說明與已知限制見 <a href="https://github.com/Sid-1996/auto-loudness#readme">GitHub README</a>。</p>
     <details><summary>為什麼有些影片音量特別大聲或特別小聲？</summary><p>不同來源的母帶響度差很多（從 −30 LUFS 到 −8 LUFS 都有）。本擴充量測內容響度後，把每支影片校正到你的目標響度。</p></details>
     <details><summary>播放中為什麼不再自動調音量？</summary><p>這是刻意設計：播放中持續變動會變成干擾。只在影片開頭校準一次並鎖定；想再調可用彈窗的「這支太大聲／太小聲」，它也會被學起來。</p></details>
+    <details><summary>網站自己改音量（TikTok／抖音自動音量、廣告）會怎樣？</summary><p>從 v3.4.2 起，鎖定後若偵測到「沒有你的手勢」的音量變化，會立刻反向補償增益：網站調大時在 0.12 秒內快速壓回，調小時在 0.6 秒內慢慢補回，讓你聽到的音量維持在校準目標，不會忽大忽小或爆音，也不會把網站的調整學成你的偏好。你自己按音量鍵／拖音量條仍照舊。</p></details>
     <details><summary>支援 B站（bilibili）嗎？同一分頁換片會卡住嗎？</summary><p>支援。B站 播放器內建的響度正規化會和本擴充搶同一個 &lt;video&gt;，已用 <code>mainworld.js</code> 處理這個衝突，換片與自動播放都正常。</p></details>
     <details><summary>支援 YouTube、Netflix、Disney+ 嗎？</summary><p>YouTube 可用。有 DRM 的串流服務通常會擋外部音訊接管，這類網站會自動略過，不會把聲音弄成靜音。</p></details>
     <details><summary>會不會把資料傳到網路上？</summary><p>不會。設定、學習資料、影片記憶只存在本機。只有你主動啟用 LLM 場景分類時，才會把主機名／標題／頻道送到你自己設定的端點；另有版本更新檢查，只向 GitHub Releases 查詢最新版本，不傳送任何使用資料（可關閉）。</p></details>
@@ -215,6 +229,10 @@
   <div class="wrap">
     <span>© 2026 Sid · MIT License</span>
     <nav>
+      <a href="#features">功能</a>
+      <a href="#how">怎麼運作</a>
+      <a href="#install">安裝</a>
+      <a href="#faq">常見問題</a>
       <a href="https://github.com/Sid-1996/auto-loudness">GitHub</a>
       <a href="https://github.com/Sid-1996/auto-loudness/releases/latest">Releases</a>
       <a href="https://github.com/Sid-1996/auto-loudness/issues">回報問題</a>
@@ -223,30 +241,43 @@
   </div>
 </footer>
 
-<div id="lb" role="dialog" aria-modal="true" aria-label="放大檢視圖片">
-  <button class="lb-close" aria-label="關閉">×</button>
+<div id="lb" role="dialog" aria-modal="true" aria-hidden="true" aria-label="放大檢視圖片" inert>
+  <button class="lb-close" aria-label="關閉放大檢視">×</button>
   <img alt="">
 </div>
 <script>
   (() => {
     const lb = document.getElementById('lb'), big = lb.querySelector('img');
+    const btn = lb.querySelector('.lb-close');
+    let opener = null;
     const close = () => {
       lb.classList.remove('open');
+      lb.setAttribute('aria-hidden', 'true');
+      lb.setAttribute('inert', '');
       big.removeAttribute('src');
       document.documentElement.style.overflow = '';
+      if (opener) { opener.focus(); opener = null; }
     };
     for (const im of document.querySelectorAll('main img')) {
       im.addEventListener('click', () => {
+        opener = im;
         big.src = im.currentSrc || im.src;
         big.alt = im.alt;
         lb.classList.add('open');
+        lb.removeAttribute('inert');
+        lb.setAttribute('aria-hidden', 'false');
         lb.scrollTop = 0;
         document.documentElement.style.overflow = 'hidden';
+        btn.focus();
       });
     }
     lb.addEventListener('click', e => { if (e.target !== big && !e.target.closest('.lb-close')) close(); });
-    lb.querySelector('.lb-close').addEventListener('click', close);
-    document.addEventListener('keydown', e => { if (e.key === 'Escape' && lb.classList.contains('open')) close(); });
+    btn.addEventListener('click', close);
+    document.addEventListener('keydown', e => {
+      if (!lb.classList.contains('open')) return;
+      if (e.key === 'Escape') close();
+      else if (e.key === 'Tab') { e.preventDefault(); btn.focus(); } // 焦點留在燈箱內
+    });
   })();
 </script>
 </body>
