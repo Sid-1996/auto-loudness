@@ -31,7 +31,7 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Auto Loudness",
-  "softwareVersion": "3.4.2",
+  "softwareVersion": "3.4.3",
   "operatingSystem": "Chrome 111+ (Windows, macOS, Linux)",
   "applicationCategory": "BrowserApplication",
   "description": "自動響度標準化 Chrome 擴充：影片開頭自動校準音量、之後鎖定，以 BS.1770 響度量測並學習使用者的聽感習慣。",
@@ -42,8 +42,8 @@
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "TWD" },
   "featureList": [
     "開頭約 3 秒校準 BS.1770 LUFS 並鎖定增益",
-    "鎖定後網站自行改音量時自動反向補償，維持目標輸出",
-    "可關閉的護欄壓下突然爆音",
+    "校準後固定增益，不隨內容響度起伏調整",
+    "保留影片與音樂原始動態，不做播放中爆音壓制",
     "從音量調整學習個人偏好，耳機與喇叭分開記錄",
     "場景辨識與 B站 換片相容"
   ],
@@ -148,7 +148,7 @@
       <a class="btn p" href="https://github.com/Sid-1996/auto-loudness/releases/latest">下載最新版（GitHub Releases）</a>
       <a class="btn s" href="https://github.com/Sid-1996/auto-loudness">在 GitHub 看原始碼</a>
     </div>
-    <div class="meta">最新版 v3.4.2 · 需求：Chrome 111 以上 · 所有資料只存在本機 · 沒有廣告、沒有追蹤</div>
+    <div class="meta">最新版 v3.4.3 · 需求：Chrome 111 以上 · 所有資料只存在本機 · 沒有廣告、沒有追蹤</div>
   </div>
   <div class="hero-shot">
     <img src="assets/popup-dark.webp" width="680" height="1200" fetchpriority="high" decoding="async" alt="Auto Loudness 工具列彈窗：即時響度、目標響度、增益與學習進度">
@@ -160,12 +160,12 @@
     <h2>功能</h2>
     <p class="sub">解決「有些影片特別大聲要調小、下一支又太小聲要調大」的痛點。</p>
     <div class="grid">
-      <div class="card"><h3>開頭校準、之後鎖定</h3><p>新影片在約 3 秒內校準增益就鎖定，播放中不再隨音量起伏抽動；需要時只有可關閉的護欄把誇張爆音往下壓。</p></div>
+      <div class="card"><h3>開頭校準、之後鎖定</h3><p>新影片在約 3 秒內校準固定增益，播放中不追蹤音量起伏、不壓制爆音，保留影片與音樂原本的動態。</p></div>
       <div class="card"><h3>BS.1770 響度量測</h3><p>K 加權、絕對與相對門檻的 LUFS 量測，得到「內容本身」的響度，而不是被網站音量影響的數字。</p></div>
       <div class="card"><h3>目標音量由你決定</h3><p>音量測試頁播放測試音（人聲／爆炸等真實錄音，缺檔才用合成音），調到舒服的音量存成目標；也可以直接輸入數值。</p></div>
       <div class="card"><h3>越用越貼合</h3><p>從你手動調整音量的行為學習全站／場景／時段／網站／網站×場景的偏移，彈窗透明顯示學習進度。</p></div>
       <div class="card"><h3>耳機／喇叭分開記住</h3><p>在彈窗選一次「現在用什麼聽」，耳機和喇叭各自記住目標與學習偏好；插拔裝置時在播放中的頁面提醒你一鍵切換。</p></div>
-      <div class="card"><h3>場景辨識</h3><p>判斷人聲教學、音樂、遊戲動作、短影音並使用不同上限；可選本機 Ollama 或自訂端點，不啟用就完全不連網。</p></div>
+      <div class="card"><h3>場景辨識</h3><p>判斷人聲教學、音樂、遊戲動作、短影音並用於開頭校準；播放鎖定後保留內容原始動態。可選本機 Ollama 或自訂端點，不啟用就完全不連網。</p></div>
       <div class="card"><h3>B站 換片相容</h3><p>B站 播放器內建的響度正規化會搶同一個 &lt;video&gt;；擴充以靜音替代節點讓播放器正常換片，聲音仍由本擴充輸出。</p></div>
     </div>
   </div>
@@ -174,11 +174,11 @@
 <section id="how">
   <div class="wrap">
     <h2>怎麼運作</h2>
-    <p class="sub">訊號鏈：<code>media element → GainNode → 軟限幅 → 喇叭</code>，量測分支不影響輸出。</p>
+    <p class="sub">訊號鏈：<code>media element → GainNode → 喇叭</code>，量測分支不影響輸出。</p>
     <div class="steps">
-      <div class="step"><h3>量測內容響度</h3><p>雙聲道功率相加的 K 加權 LUFS，每 100ms 一個區塊；護欄用絕對 −70 LUFS 與相對 −10 dB 門檻，校準取有效區塊的中位數。</p></div>
-      <div class="step"><h3>校準並鎖定</h3><p>開頭 3 秒內得到估計，鎖定後增益不再漂移；漸變用時間常數平滑，避免忽然變大聲。</p></div>
-      <div class="step"><h3>學習與護欄</h3><p>你調整音量時學習偏移；內容比預期大聲時護欄才介入（1 秒短窗超過 7 dB 立刻下壓，3 秒長窗超過 9 dB 再確認），只往下壓、有冷卻時間、可關閉。若網站自己改音量（自動音量、廣告），鎖定後會反向補償增益，讓聽到的音量維持不變。</p></div>
+      <div class="step"><h3>量測內容響度</h3><p>雙聲道功率相加的 K 加權 LUFS，每 100ms 一個區塊；校準取有效區塊的中位數，減少短促片頭對起播增益的影響。</p></div>
+      <div class="step"><h3>校準並鎖定</h3><p>開頭 3 秒內決定固定增益；鎖定後內容變大聲或變小聲都不會觸發增益調整，保留原始動態。</p></div>
+      <div class="step"><h3>學習你的調整</h3><p>你主動改變網站音量或按彈窗微調時，擴充功能學習偏好，供之後影片校準使用；不依播放中的音訊強弱自動改變增益。</p></div>
     </div>
   </div>
 </section>
@@ -215,7 +215,7 @@
     <p class="sub">更多圖文說明與已知限制見 <a href="https://github.com/Sid-1996/auto-loudness#readme">GitHub README</a>。</p>
     <details><summary>為什麼有些影片音量特別大聲或特別小聲？</summary><p>不同來源的母帶響度差很多（從 −30 LUFS 到 −8 LUFS 都有）。本擴充量測內容響度後，把每支影片校正到你的目標響度。</p></details>
     <details><summary>播放中為什麼不再自動調音量？</summary><p>這是刻意設計：播放中持續變動會變成干擾。只在影片開頭校準一次並鎖定；想再調可用彈窗的「這支太大聲／太小聲」，它也會被學起來。</p></details>
-    <details><summary>網站自己改音量（TikTok／抖音自動音量、廣告）會怎樣？</summary><p>從 v3.4.2 起，鎖定後若偵測到「沒有你的手勢」的音量變化，會立刻反向補償增益：網站調大時在 0.12 秒內快速壓回，調小時在 0.6 秒內慢慢補回，讓你聽到的音量維持在校準目標，不會忽大忽小或爆音，也不會把網站的調整學成你的偏好。你自己按音量鍵／拖音量條仍照舊。</p></details>
+    <details><summary>網站自己改音量（TikTok／抖音自動音量、廣告）會怎樣？</summary><p>鎖定後擴充功能不會再改增益。網站自行調整播放器音量時，輸出會照網站的設定變化；這種自動變化不會寫進你的學習偏好。</p></details>
     <details><summary>支援 B站（bilibili）嗎？同一分頁換片會卡住嗎？</summary><p>支援。B站 播放器內建的響度正規化會和本擴充搶同一個 &lt;video&gt;，已用 <code>mainworld.js</code> 處理這個衝突，換片與自動播放都正常。</p></details>
     <details><summary>支援 YouTube、Netflix、Disney+ 嗎？</summary><p>YouTube 可用。有 DRM 的串流服務通常會擋外部音訊接管，這類網站會自動略過，不會把聲音弄成靜音。</p></details>
     <details><summary>會不會把資料傳到網路上？</summary><p>不會。設定、學習資料、影片記憶只存在本機。只有你主動啟用 LLM 場景分類時，才會把主機名／標題／頻道送到你自己設定的端點；另有版本更新檢查，只向 GitHub Releases 查詢最新版本，不傳送任何使用資料（可關閉）。</p></details>

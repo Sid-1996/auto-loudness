@@ -107,13 +107,13 @@
             <div class="step-title">讓它自動開始<span class="pill pill--idle" id="st-autoplay">檢查中…</span></div>
           </div>
           <p class="step-benefit">好處：打開影片就已經調好，連點都不用點。</p>
-          <p>Chrome 預設要你先點一下頁面，擴充功能才能開始處理音訊。解除後，打開影片就會自動調好，完全不必點擊。</p>
-          <p class="muted">新版 Chrome 已經移除設定頁裡的開關，現在只能用「啟動參數」。有兩種做法：</p>
-          <details open>
-            <summary>做法 A：一鍵腳本（Windows，建議）</summary>
+          <p>不做額外設定也能使用；如果 Chrome 擋住音訊，在影片頁點一下即可開始處理。想讓影片開啟後就自動處理，可以選擇全自動模式。</p>
+          <p class="muted">Chrome 沒有提供擴充功能自行解除這項限制的權限。全自動模式需要用啟動參數重新開啟瀏覽器：</p>
+          <details>
+            <summary>做法 A：建立專用捷徑（Windows，建議）</summary>
             <ol>
-              <li>按「下載一鍵設定腳本」，開啟下載的 <code>auto-loudness-setup.bat</code>（只會在 Chrome 的捷徑上加一個參數，不會改其他東西；Chrome 若提示檔案可能有風險，選「保留」）。</li>
-              <li><b>完全關閉 Chrome</b>（包含右下角工作列的背景程式），再用<b>捷徑</b>重新開啟。</li>
+              <li>下載並開啟 <code>auto-loudness-setup.bat</code>。腳本會在桌面建立專用捷徑，不會修改現有捷徑。</li>
+              <li><b>完全關閉 Chrome</b>（包含右下角工作列的背景程式），再用桌面的 <b>Chrome - Auto Loudness</b> 捷徑重新開啟。</li>
               <li>回到這頁按「立即檢測」。</li>
             </ol>
           </details>
@@ -124,17 +124,17 @@
               <li>在「目標」欄位最後面加一個空格，貼上 <code>--autoplay-policy=no-user-gesture-required</code>，按確定。</li>
               <li>完全關閉 Chrome 後，用這個捷徑重新開啟，再回來按「立即檢測」。</li>
             </ol>
-            <p class="muted">macOS：在終端機執行 <code>open -a "Google Chrome" --args --autoplay-policy=no-user-gesture-required</code></p>
+            <p class="muted">macOS：在終端機執行 <code>open -a "Google Chrome" --args --autoplay-policy=no-user-gesture-required</code>。</p>
           </details>
           <div class="btn-row">
-            <button class="btn btn--primary" id="dl-script">下載一鍵設定腳本</button>
+            <button class="btn btn--primary" id="dl-script">下載捷徑建立腳本</button>
             <button class="btn" id="copy-arg">複製參數</button>
             <button class="btn" id="check">我設定好了，立即檢測</button>
             <button class="btn" id="skip">略過這項</button>
           </div>
           <div class="msg" id="msg-autoplay" aria-live="polite"></div>
-          <div class="step-todo"><span class="ico">●</span><span id="todo-autoplay">還差：選一個做法，然後按「立即檢測」確認。</span></div>
-          <p class="muted">只有「用這個捷徑開啟」的 Chrome 會生效；從其他程式點連結開啟 Chrome 時可能沒有這個參數。這會讓所有網站都能不經點擊自動播放有聲影音。不想放寬可以略過，之後每個新分頁點一下頁面即可。檢測時會短暫在背景開一個分頁。</p>
+          <div class="step-todo"><span class="ico">●</span><span id="todo-autoplay">選用：若 Chrome 擋住音訊，在影片頁點一下即可開始；也可設定全自動模式。</span></div>
+          <p class="muted">全自動模式只會在用專用捷徑開啟時生效，並會讓所有網站都能不經點擊自動播放有聲影音。建立捷徑後仍需完全關閉並重新開啟 Chrome。不想套用全域設定可以略過；音訊受阻時在影片頁點一下即可。檢測時會短暫在背景開一個分頁。</p>
         </section>
       </div>
     </li>

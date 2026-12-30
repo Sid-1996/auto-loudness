@@ -168,18 +168,15 @@ async function setSetup(patch) {
   return s;
 }
 
-// 還需要設定時顯示橘色「!」；有新版本時顯示藍色「↑」（只提示，不下載）
+// 全自動啟動是選用設定；工具列徽章只提示新版本（只提示，不下載）
 async function refreshBadge() {
   const s = await getSetup();
-  const need = s.autoplay === false && !s.dismissed;
   const u = await getUpdate();
   const upd = updateAvailable(u);
-  await chrome.action.setBadgeText({ text: need ? '!' : upd ? '↑' : '' });
-  if (need) await chrome.action.setBadgeBackgroundColor({ color: '#e0a100' });
-  else if (upd) await chrome.action.setBadgeBackgroundColor({ color: '#2f6df6' });
+  await chrome.action.setBadgeText({ text: upd ? '↑' : '' });
+  if (upd) await chrome.action.setBadgeBackgroundColor({ color: '#2f6df6' });
   await chrome.action.setTitle({
-    title: need ? 'Auto Loudness：還差一步設定，點我完成'
-      : upd ? `Auto Loudness：有新版本 v${String(u.latest).replace(/^v/i, '')} 可更新`
+    title: upd ? `Auto Loudness：有新版本 v${String(u.latest).replace(/^v/i, '')} 可更新`
       : 'Auto Loudness'
   });
 }

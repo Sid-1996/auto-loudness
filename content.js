@@ -1,5 +1,5 @@
-// Auto Loudness v3.4.2 — content script（每個 frame 各跑一份）
-// 訊號鏈：media element → GainNode(AGC) → WaveShaper(軟限幅) → destination
+// Auto Loudness v3.4.3 — content script（每個 frame 各跑一份）
+// 訊號鏈：media element → GainNode（開頭校準後固定增益）→ destination
 //         └→ K-weighting → Analyser（響度量測，前饋式，不會和你的音量鍵打架）
 (() => {
   'use strict';
@@ -13,10 +13,10 @@
   if (!Core) { console.error('[AutoLoudness] core.js 未載入，無法運作'); return; }
   const {
     clamp, db2lin, lin2db, msToLufs, meanOf,
-    gatedLufs, medianLufs, histLufs, histMedianLufs, SCENES, REL,
+    gatedLufs, medianLufs, histLufs, SCENES, REL,
     resolveTargetForDevice, targetGain, calGain, deviceOf, deviceModelRef, modelForDevice, DEVICES, DEVICE_KEYS, applyLearn, biasUpdate,
     baselineSample, migrateModel,
-    LEARN_IMPLICIT_STEP, guardRecover,
+    LEARN_IMPLICIT_STEP,
     argmax, sceneScores, pickScene, gainTau, pageKey, isWatchUrl,
     biasConfidence, switchReasonText
   } = Core;
@@ -24,38 +24,21 @@
   const log = (...a) => console.debug('[AutoLoudness]', ...a);
 
   /* ───────────── 場景定義 ─────────────
-     o: 預設目標響度(LUFS)  tauDown/tauUp: 降/升增益時間常數(秒)
-     boost/cut: 最大增益/衰減(dB)  knee: 軟限幅起點(線性振幅) */
+     o: 預設目標響度(LUFS)  tauDown/tauUp: 校準與明確操作的漸變時間常數
+     boost/cut: 開頭校準的最大增益/衰減(dB) */
   const START_DB = -9;        // 影片一開始先壓低，等量到音量再到位（避免大聲影片一開頭就炸）
   const CAL_BLOCKS = 30;      // 累積 3 秒有效音訊後鎖定（保留抗片頭干擾的餘裕：1 秒大聲片頭只占 1/3，中位數仍會選正片）
   const CAL_MAX_MS = 15000;   // 聲音很零碎時，最多 15 秒也鎖定
-  const GUARD_DB = 9;         // 護欄：鎖定後整段超過目標這麼多 dB 才再壓一次
-  const GUARD_TAU = 0.6;      // 護欄下壓的時間常數（秒）：平順收斂，不瞬間跳變
-  const GUARD_FAST_DB = 7;    // 即時護欄：短窗（約 1 秒）超過目標這麼多就立刻下壓（防炸耳）
-  const GUARD_FAST_TAU = 0.12;// 即時護欄下壓的時間常數（秒）：要快到來不及傷耳
   const CAL_BOOST_MAX = 6;    // 校準期間最多只加這麼多 dB（片頭淡入／靜音容易被誤估成「很小聲」）
   const CAL_TAU_FIRST = 0.25; // 第一次估計：快速到位（但仍以漸變進行）
   const CAL_TAU_FINE = 1.0;   // 後續微調：慢，避免來回抽動
   const CAL_LOCK_TAU = 1.0;   // 鎖定後補上被校準上限壓住的增益：時間常數（秒）
-  const CORRECT_DIFF_DB = -6; // 30 秒一次性修正：中位數比鎖定估計安靜 ≥6 dB 才動作
-  const CORRECT_TAU = 5.0;    // 一次性修正的漸變時間常數（秒）
-  const CORRECT_BOOST_MAX = 12; // 一次性修正最多補回 12 dB
   const LIVE_MS = Math.pow(10, (-50 + 0.691) / 10); // -50 LUFS 對應的均方值（「這區塊有聲音」的門檻）
   const META_REFRESH = 15000; // SPA 站台多久重讀一次標題／標籤
   let lastGestureAt = -1e9;   // 最近一次使用者操作的時間（用來分辨「網站自己改音量」與「使用者調音量」）
 
-  function makeCurve(knee) {
-    const N = 2048, top = 0.97, r = top - knee, a = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      const x = (i / (N - 1)) * 2 - 1, ax = Math.abs(x);
-      const y = ax <= knee ? ax : knee + r * Math.tanh((ax - knee) / r);
-      a[i] = Math.sign(x) * y;
-    }
-    return a;
-  }
-
   /* ───────────── 設定與學習資料 ───────────── */
-  let settings = { disabledHosts: [], siteScene: {}, guard: true, llm: { enabled: false } };
+  let settings = { disabledHosts: [], siteScene: {}, llm: { enabled: false } };
   let model = {};
   const alive = () => { try { return !!chrome.runtime?.id; } catch { return false; } };
 
@@ -254,8 +237,6 @@
       this.src = c.createMediaElementSource(el); // 可能 throw（已被接管）
 
       this.gain = c.createGain();
-      this.shaper = c.createWaveShaper();
-      this.shaper.oversample = '2x';
 
       // ITU-R BS.1770 K-weighting：高通 38Hz + 高頻擱架 +4dB
       this.hp = c.createBiquadFilter();
@@ -266,8 +247,7 @@
       this.sAn = c.createAnalyser(); this.sAn.fftSize = 4096; this.sAn.smoothingTimeConstant = 0;
 
       this.src.connect(this.gain);
-      this.gain.connect(this.shaper);
-      this.shaper.connect(c.destination);
+      this.gain.connect(c.destination);
       // 量測用：先升成雙聲道（單聲道影片左右喇叭都會出聲），K 加權後左右分開量，功率相加
       this.mix = c.createGain();
       this.mix.channelCount = 2; this.mix.channelCountMode = 'explicit'; this.mix.channelInterpretation = 'speakers';
@@ -286,23 +266,16 @@
       this.g = 0;            // 目前「實際套用」的增益 (dB)（由 WebAudio 平滑後讀回來）
       this.gT = 0;           // 目標增益 (dB)：所有變更都往這裡逼近，不會瞬間跳
       this.gTau = 0.2;       // 這段漸變的時間常數
-      this.gOff = 0;         // 護欄累計下壓量（只往下壓，可緩慢回補到鎖定值 0 為止）
-      this.recoverAt = 0;    // 上次護欄回補的時間（控制每秒最多回補 1 dB）
       this.lastT = null;
       this.lastSpec = 0;
       this.phase = 'calibrating';
       this.lockScene = null;                       // 鎖定當下的場景：鎖定後所有增益計算都用它，不隨場景切換改變
-      this.lockedAt = 0;                           // 鎖定時間（判斷鎖定後有沒有調整音量／nudge）
-      this.corrected = false;                      // 約 30 秒的一次性偏小聲修正（每支影片最多一次）
       this.calStart = performance.now();
       this.firstEst = false;
-      this.guardAt = 0;
-      this.lastVolAt = 0; // 使用者最後一次「真的在調音量」的時間（網站自行改音量不算，見 onVol）
       this.hist = new Uint32Array(140); this.histN = 0;
       this.calC = null; this.estC = null; this.finalized = false; this.useBias = true;
       this.memC = undefined; this.vKey = null; this.vDur = NaN; this.memDur = null;
       this.isLive = false;                         // 直播（duration 無限長）：不學習慣基準與片頭偏差
-      this.guardReason = null; this.guardOver = 0; // 護欄觸發的原因（介面要說明為什麼被壓低）
       this.sceneSwitch = null;                     // 最近一次場景切換 {from,to,at,reason,text,signals}
       this.lastEval = performance.now();
       this.lastCtl = performance.now();
@@ -377,15 +350,15 @@
       this.offsets = p.offsets;
       return p;
     }
-    // 目前這支影片的目標增益（含護欄累計下壓量）
+    // 目前這支影片的固定校準增益
     gainTargetFor(C) {
       const S = SCENES[this.phase === 'locked' && this.lockScene ? this.lockScene : this.scene];
       // v0 還沒建立（這支影片還沒真的發出聲音）→ 先用目前音量當基準，等有聲音再由 onVol/tick 定案
       const v0 = this.v0 ?? Math.max(vol(this.el), 0.05);
-      return targetGain(this.O, C, S, lin2db(v0)) + this.gOff;
+      return targetGain(this.O, C, S, lin2db(v0));
     }
     // 使用者實際聽到的響度：內容響度（已扣掉網站音量）+ 網站音量 + 目前套用的增益
-    // 等同 O + 20·log10(v/v0) + （當下內容與鎖定估計的差） + 護欄下壓量
+    // 等同 O + 20·log10(v/v0) + （當下內容與鎖定估計的差）
     outputLufs() {
       if (this.lastCs == null) return null;
       const v = Math.max(vol(this.el), 0.02);
@@ -396,9 +369,7 @@
       if (!SCENES[name]) return;
       const S = SCENES[name];
       this.scene = name;
-      this.shaper.curve = makeCurve(S.knee);
-      // 校準階段場景改變 → 目標響度與增益跟著更新；鎖定後只更新顯示／學習歸屬與軟限幅曲線，
-      // 不改變用於增益的 this.O，也不 rampTo（「開頭校準、之後鎖定」）
+      // 校準階段場景改變 → 目標響度與增益跟著更新；鎖定後只更新顯示與學習歸屬，不改增益。
       if (this.phase !== 'locked') this.refreshTarget();
       log('scene →', name, `target ${this.O.toFixed(1)} LUFS`);
     }
@@ -408,8 +379,7 @@
       const now = performance.now();
       this.blocks = []; this.specHist = []; this.lastT = null;
       this.phase = 'calibrating'; this.lockScene = null;
-      this.lockedAt = 0; this.corrected = false;
-      this.calStart = now; this.firstEst = false; this.guardAt = 0;
+      this.calStart = now; this.firstEst = false;
       this.settleUntil = now + 2000;
       this.metaDue = now + 1200;
       this.llmScene = null; this.pending = null; this.wins = 0;
@@ -420,9 +390,6 @@
       this.hist.fill(0); this.histN = 0; this.calC = null; this.estC = null; this.useBias = true;
       this.memC = undefined; this.vKey = null; this.vDur = NaN; this.memDur = null; this.finalized = false;
       this.isLive = false;
-      this.gOff = 0;
-      this.recoverAt = 0;
-      this.guardReason = null; this.guardOver = 0;
       this.volStreak = { dir: 0, n: 0, at: 0 };
       this.ignoreVolUntil = now + 1000;
       // 換片＝新的一次：自癒狀態要歸零，否則上一支影片用掉的「最後手段」會讓下一支無法自癒
@@ -462,42 +429,20 @@
         return;
       }
       if (now < this.settleUntil) {                       // 起始／剛換基準的緩衝期：只跟隨音量，不學習
-        const prev = this.v0;
         this.vC = Math.max(v, 0.05); this.v0 = this.vC;
-        this.holdOutputOnSiteVol(prev);
         return;
       }
-      // 網站自己改音量（近 1.5 秒內沒有使用者操作）→ 把它當成新的基準，而不是「使用者調音量」。
-      // 否則網站（TikTok、抖音、廣告…）一次 +20 dB 的內部調整會直接放大到耳機裡。
-      // 這條路徑「不更新 lastVolAt」：護欄與 30 秒修正才不會把網站的調整誤判成使用者剛調過而白白讓路。
-      // 鎖定後也會立刻重算增益把輸出拉回目標（見 holdOutputOnSiteVol）：網站自己調大或調小，
-      // 聽到的音量都維持在鎖定的目標，不跟著忽大忽小，也不會變成爆音。
+      // 網站自己改元素音量時重新定基準，避免改變擴充功能對使用者音量滑桿的解讀。
+      // 鎖定後不重算增益；元素音量的變化會照網站輸出，內容音訊也不會觸發增益調整。
       if (now - lastGestureAt > 1500) {
-        const prev = this.v0;
         const d = lin2db(v / this.vC);
         this.v0 = this.vC = Math.max(v, 0.05);
         this.settleUntil = now + 800;                     // 後續網站還可能接著調，先忽略一段（不學習）
-        this.holdOutputOnSiteVol(prev);
-        if (Math.abs(d) > 0.5) log('網站自行改音量', d.toFixed(1), 'dB → 重新定基準並維持輸出（不學）');
+        if (Math.abs(d) > 0.5) log('網站自行改音量', d.toFixed(1), 'dB → 重新定基準（不學）');
         return;
       }
-      this.lastVolAt = now;                               // 確認是使用者操作：拖曳中也持續更新，護欄才不會中途介入
       clearTimeout(this.volTimer);
       this.volTimer = setTimeout(() => this.commitVol(), 700); // 拖滑桿會連發，停手 0.7 秒才結算
-    }
-    /* ── 網站自行改音量時，鎖定後仍維持目標輸出 ──
-       校準階段每個 tick 都用新的 v0 重算增益，輸出本來就不受影響；鎖定階段不會重算，
-       不補償的話：網站把元素音量 +20 dB → 原封不動放大到耳機（爆音）；-20 dB → 突然變小聲。
-       這裡把增益平順移到「以新 v0 計算的鎖定增益」：
-         ・網站調大 → 快速壓回（τ = GUARD_FAST_TAU，怕爆音）
-         ・網站調小 → 較慢補回（τ = GUARD_TAU，怕突兀）
-       gOff（護欄下壓量）照常計入，回補節奏不變；使用者的手勢調整走的是 vC（相對音量），不走這裡。 */
-    holdOutputOnSiteVol(prevV0) {
-      if (this.phase !== 'locked') return;
-      const C = this.estC != null ? this.estC : this.lastCs;
-      if (C == null || !(prevV0 > 0) || !(this.v0 > 0)) return;
-      const raised = this.v0 > prevV0 * 1.0001;           // 網站把音量調大 → 增益要往下壓
-      this.rampTo(this.gainTargetFor(C), raised ? GUARD_FAST_TAU : GUARD_TAU, true);
     }
     async commitVol() {
       this.volTimer = 0;
@@ -519,7 +464,6 @@
       // 隱式調整只學完整行為的一半（在 normalizeDelta 之後套用）、不套用連續調整的放大（彈窗的明確表態仍走 nudge 的完整步長）
       await learn(this.scene, delta, 0, LEARN_IMPLICIT_STEP);
       this.refreshTarget();
-      this.lastVolAt = now;
     }
 
     /* ── 頻譜 / 動態特徵 ── */
@@ -614,7 +558,7 @@
       this.syncGain();                                     // 讀回實際套用的增益（漸變進行中）
       if (hostDisabled()) { // 網站被停用：增益歸 1（即時生效，不需重新整理）
         this.gain.gain.setTargetAtTime(1, c.currentTime, 0.05);
-        this.g = 0; this.gT = 0; this.gOff = 0; this.lastT = null;
+        this.g = 0; this.gT = 0; this.lastT = null;
         this.phase = 'calibrating'; this.firstEst = false; this.calStart = performance.now();
         return;
       }
@@ -760,7 +704,6 @@
     async nudge(db) {
       if (hostDisabled() || !db) return;
       this.rampTo(this.gT + db, 0.25, true);
-      this.lastVolAt = performance.now();
       // 和音量鍵一樣算「同方向連續調整」，彈窗才能累積到建議目標
       const now = performance.now(), dir = Math.sign(db), st = this.volStreak;
       st.n = (st.dir === dir && now - st.at < 120000) ? st.n + 1 : 0;
@@ -781,30 +724,7 @@
       }
     }
 
-    // 鎖定後約 30 秒的一次性偏小聲修正（T7）：校準被 ≥2 秒大聲片頭主導時，鎖定估計會偏高、
-    // 整片輸出偏小聲。只有中位數比鎖定估計安靜 ≥6 dB、且使用者沒有在鎖定後調過音量（含 nudge）
-    // 才把 estC 換成 30 秒直方圖中位數並緩慢補回；calC 保留原值讓 finalize() 仍學得到片頭偏差。
-    maybeCorrect(now) {
-      if (this.corrected || this.isLive || this.memC != null) return;
-      if (this.histN < 300 || this.estC == null) return;      // 約 30 秒有效樣本
-      if (now - this.lastVolAt < 3000) return;                // 最近 3 秒使用者沒調音量
-      // 鎖定後有沒有調過音量或 nudge：lastVolAt 會在 onVol/nudge 更新，鎖定後才更新代表使用者動過；
-      // 另依 TODO 檢查 volStreak.n === 0（首次調整可能仍是 0，所以不能只靠它）。
-      if (this.lastVolAt > this.lockedAt || this.volStreak.n !== 0) return;
-      const Cm = histMedianLufs(this.hist, this.histN);
-      if (Cm == null) return;
-      const oldEst = this.estC;
-      const diff = Cm - oldEst;
-      if (diff > CORRECT_DIFF_DB) return;                     // 只修偏小聲；偏大聲交給護欄
-      const before = this.gainTargetFor(oldEst);
-      this.corrected = true;
-      this.estC = Cm;                                         // calC 不動
-      const want = Math.min(this.gainTargetFor(Cm), before + CORRECT_BOOST_MAX);
-      this.rampTo(want, CORRECT_TAU);
-      log('corrected', `median ${Cm.toFixed(1)} LUFS, est ${oldEst.toFixed(1)} (${diff.toFixed(1)} dB) → gain ${want.toFixed(1)} dB`);
-    }
-
-    // 流程：開頭校準（約 3 秒有效音訊）→ 鎖定增益，之後整段不再調整（T7 一次性修正除外）
+    // 流程：開頭校準（約 3 秒有效音訊）→ 鎖定增益，播放內容不再驅動增益變化。
     control(now) {
       if (this.phase === 'calibrating' && this.memC === undefined) this.tryMem();
       const bias = this.useBias ? (model.bias?.[location.hostname] || 0) : 0;
@@ -813,7 +733,6 @@
       if (this.phase === 'calibrating' && this.memC != null) {
         this.useBias = false;
         this.lockScene = this.scene;
-        this.lockedAt = now;
         this.rampTo(this.gainTargetFor(this.memC), 0.2, true);
         this.phase = 'locked';
         this.lastCs = this.memC;
@@ -824,7 +743,7 @@
 
       if (this.blocks.length < 3) return;
       const calibrating = this.phase === 'calibrating';
-      // 校準用有效區塊的中位數（短促片頭音效／爆音不會主導結果）；鎖定後護欄仍用 gatedLufs
+      // 校準用有效區塊的中位數，短促片頭音效不會主導起播增益。
       const Cs = calibrating ? medianLufs(this.blocks) : gatedLufs(this.blocks, 30);
       if (Cs == null || Cs < -55) return;          // 靜音片頭：維持起始的 -9 dB，等有聲音再估計
       this.lastCs = Cs;
@@ -834,7 +753,7 @@
         // 校準期間內容增益最多只加 CAL_BOOST_MAX dB：片頭淡入或靜音容易被誤估成「內容很小聲」，
         // 若照那個估計猛加音量，真正的內容一進來就會炸耳。網站小音量的補償（−vTerm）不列入上限。
         const vTerm = lin2db(this.v0 ?? Math.max(vol(this.el), 0.05));
-        const want = calGain(this.O, Cs + bias, SCENES[this.scene], vTerm, CAL_BOOST_MAX) + this.gOff;
+        const want = calGain(this.O, Cs + bias, SCENES[this.scene], vTerm, CAL_BOOST_MAX);
         this.rampTo(want, this.firstEst ? CAL_TAU_FINE : CAL_TAU_FIRST);
         this.firstEst = true;
         // 有效音訊區塊數（-50 LUFS 以上）：純量門檻比較，不產生中間陣列
@@ -843,79 +762,16 @@
         if (active >= CAL_BLOCKS || (now - this.calStart > CAL_MAX_MS && active >= 10)) {
           this.phase = 'locked';
           this.lockScene = this.scene;
-          this.lockedAt = now;
           this.calC = Cs; this.estC = Cs + bias;   // 鎖定時的內容響度估計（之後都用它重算增益）
           this.afterLock(Cs + bias);
           this.rampTo(this.gainTargetFor(this.estC), CAL_LOCK_TAU); // 被 CAL_BOOST_MAX 壓住的補償：平滑補上（升增益本來就慢）
-          // 清掉校準期區塊：不然片頭音效／爆音會留在護欄的滾動窗裡造成誤觸；護欄從鎖定後重新累積
+          // 清掉校準期區塊，讓鎖定後的響度顯示從正片重新累積。
           this.blocks = [];
           log('locked', `content ${Cs.toFixed(1)} LUFS (bias ${bias.toFixed(1)}), gain ${this.gT.toFixed(1)} dB`);
         }
         return;
       }
 
-      // 已鎖定：約 30 秒（histN ≥ 300）時的一次性偏小聲修正（每支影片最多一次）
-      this.maybeCorrect(now);
-      // 已鎖定：增益不再隨音量起伏漂移。護欄：只往下、不往上，且有冷卻時間
-      if (settings.guard === false || this.blocks.length < 10) return;
-      const vTerm = lin2db(this.v0 ?? Math.max(vol(this.el), 0.05));
-      // 護欄看的是「實際輸出比目標大多少」：內容 + 實際增益 + 網站音量 − 目標。
-      // 不可再加 bias：鎖定增益已用 estC = calC + bias 計算，加進來會互相抵銷而失準。
-      // ① 即時護欄（防炸耳）：短窗約 1 秒就判定，不等 3 秒長窗與 5 秒冷卻
-      if (this.blocks.length >= 10 && now - this.guardAt > 1500 && now - this.lastVolAt > 800) {
-        const fastCs = gatedLufs(this.blocks, 10);
-        if (fastCs != null) {
-          const overF = fastCs + this.g + vTerm - this.O;
-          if (overF > GUARD_FAST_DB) {
-            // 下壓量以「目標增益 gT」計算：漸變中 g 還沒到位，用 g 會少壓
-            const overGT = fastCs + this.gT + vTerm - this.O;
-            const duck = Math.max(0, Math.min(overGT - 2, 12));
-            // 目標增益已在安全位置（例如網站自行改音量後正在補償、g 還沒跟上）→ 不佔用冷卻
-            if (duck < 0.05) return;
-            this.guardAt = now;
-            this.recoverAt = 0;
-            this.gOff = clamp(this.gOff - duck, -20, 0);
-            this.rampTo(this.gainTargetFor(this.estC != null ? this.estC : fastCs), GUARD_FAST_TAU, true);
-            this.guardOver = overF;
-            this.guardReason = `突發大聲 ${overF.toFixed(1)} dB，已緊急下壓 ${duck.toFixed(1)} dB`;
-            log('fast guard: lowered by', duck.toFixed(1), 'dB');
-            return;
-          }
-        }
-      }
-      // ② 一般護欄：長窗（3 秒）確認的持續偏大聲
-      if (this.blocks.length < 30) return;
-      if (now - this.guardAt < 5000 || now - this.lastVolAt < 3000) return;
-      const over = Cs + this.g + vTerm - this.O;   // 超出目標多少（與使用者的音量調整無關）
-      if (over > GUARD_DB) {
-        const overT = Cs + this.gT + vTerm - this.O; // 下壓量以目標增益計算（同上）
-        const duck = Math.max(overT - 3, 0);
-        if (duck < 0.05) return;                     // 目標增益已安全（同上），不佔用冷卻
-        this.guardAt = now;
-        this.recoverAt = 0;
-        this.gOff = clamp(this.gOff - duck, -20, 0); // 只往下壓，且不會被換場景還原
-        const C = this.estC != null ? this.estC : Cs;
-        this.rampTo(this.gainTargetFor(C), GUARD_TAU);
-        this.guardOver = over;
-        this.guardReason = `內容比預期大聲 ${over.toFixed(1)} dB（爆音或突然變響），已下壓 ${duck.toFixed(1)} dB`;
-        log('guard: lowered by', duck.toFixed(1), 'dB');
-        return;
-      }
-      // ③ 護欄回補：距上次觸發滿 8 秒、內容也回到鎖定附近時，每秒最多回補 1 dB，
-      //    最高回到 0（鎖定當下的增益）——絕不超過鎖定時的增益。
-      if (this.gOff < 0) {
-        const dtSec = this.recoverAt ? clamp((now - this.recoverAt) / 1000, 0, 1) : 0;
-        const drift = Cs - (this.estC != null ? this.estC : Cs);
-        const next = guardRecover(this.gOff, { idleMs: now - this.guardAt, drift, dtSec });
-        this.recoverAt = now;
-        if (next !== this.gOff) {
-          const was = this.gOff;
-          this.gOff = next;
-          const C = this.estC != null ? this.estC : Cs;
-          this.rampTo(this.gainTargetFor(C), 1.0);
-          log('guard recover:', was.toFixed(1), '→', next.toFixed(1), 'dB');
-        }
-      }
     }
   }
 
@@ -1220,11 +1076,11 @@
     const close = () => host.remove();
     const send = m => { try { chrome.runtime.sendMessage(m).catch(() => {}); } catch {} };
     root.append(el('div', { className: 'box' },
-      el('b', { textContent: '🔊 Auto Loudness 還差一步' }),
-      el('p', { textContent: 'Chrome 預設要你先點一下頁面，我才能幫你調音量。花 30 秒設定一次，以後影片一開始就自動處理。' }),
+      el('b', { textContent: '🔊 Chrome 等待頁面互動' }),
+      el('p', { textContent: '點一下影片頁面即可開始處理音量。也可以選用全自動模式，但需要重新啟動 Chrome。' }),
       el('div', { className: 'row' },
-        el('button', { className: 'primary', textContent: '30 秒完成設定', onclick: () => { send({ type: 'openSetup', step: 'autoplay' }); close(); } }),
-        el('button', { textContent: '先不要', onclick: close }),
+        el('button', { className: 'primary', textContent: '查看全自動選項', onclick: () => { send({ type: 'openSetup', step: 'autoplay' }); close(); } }),
+        el('button', { textContent: '繼續觀看', onclick: close }),
         el('button', { textContent: '不再提醒', onclick: () => { send({ type: 'dismissSetup' }); close(); } }))));
     (document.body || document.documentElement).append(host);
     setTimeout(close, 15000);
@@ -1360,14 +1216,7 @@
           sceneScores: sc,                // 各場景分數
           sceneSource: forced ? 'forced' : (e.llmScene ? 'llm' : 'auto'),
           sceneSignals: e.signals || [],  // 判斷依據（網域／文字／時長／音訊…）
-          guard: {
-            enabled: settings.guard !== false,
-            cooldownMs: Math.max(0, 5000 - (performance.now() - (e.guardAt || 0))),
-            lastAt: e.guardAt || null,
-            offset: e.gOff || 0,          // 護欄累計下壓量（只往下）
-            reason: e.guardReason || null, // 護欄觸發的原因（中文說明，例：因為爆音所以下壓）
-            over: e.guardOver || 0         // 觸發時超出目標多少 dB
-          },
+          guard: { enabled: false, cooldownMs: 0, lastAt: null, offset: 0, reason: null, over: 0 },
           bias: model.bias?.[host] || 0,  // 這個網站的片頭估計偏差
           biasN: model.biasN?.[host] || 0, // 片頭偏差的樣本數（累積了幾支影片）
           biasConfidence: biasConfidence(model.biasN?.[host] || 0, model.bias?.[host] || 0), // 0..1 信賴度
@@ -1416,7 +1265,7 @@
       engines: [...all].map(e => ({
         src: (e.el.currentSrc || e.el.src || '').slice(0, 50),
         phase: e.phase, scene: e.scene,
-        gain: +e.g.toFixed(2), gainTarget: +e.gT.toFixed(2), guardOff: +e.gOff.toFixed(2),
+        gain: +e.g.toFixed(2), gainTarget: +e.gT.toFixed(2),
         // 網站音量：v0＝這支影片第一次真的有聲音時的基準、vol＝目前值（都換成 dB，0 dB＝音量 1）
         v0dB: e.v0 == null ? null : +lin2db(e.v0).toFixed(1),
         volDb: +lin2db(Math.max(vol(e.el), 0.001)).toFixed(1),

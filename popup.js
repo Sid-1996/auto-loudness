@@ -17,7 +17,7 @@
   };
   const SKIP_TEXT = {
     unsupported: '這個影片來源是跨網域且未授權，接進音訊處理會變成靜音，所以略過不處理。',
-    gesture: 'Chrome 預設要先點一下頁面才能開始處理音訊。花 30 秒設定一次，以後就全自動。',
+    gesture: 'Chrome 目前要求先有頁面互動。點影片頁面即可開始處理；也可選用全自動模式。',
     occupied: '網站自己的音訊程式（例如 B站 內建的響度正規化）先接走了這個播放器（或與它同時初始化），這支影片無法套用本擴充。重新整理本頁會再試一次，通常就能取得優先權。',
     paused: '播放器已被接管，但影片目前是暫停的。按播放後就會開始校準音量（約 3 秒）。',
     nomedia: '這個頁面目前找不到可以處理的影音；開始播放後會自動接管。若剛安裝或剛更新擴充功能，請先重新整理本分頁。'
@@ -37,7 +37,7 @@
   /* ── 設定讀寫（讀最新再改，避免覆蓋別頁剛存的內容）── */
   async function getSettings() {
     const s = (await storeGet('settings')).settings;
-    settings = { disabledHosts: [], siteScene: {}, guard: true, learn: true, ...(s || {}) };
+    settings = { disabledHosts: [], siteScene: {}, learn: true, ...(s || {}) };
     settings.siteScene ||= {};
     settings.disabledHosts ||= [];
     return settings;
@@ -52,14 +52,13 @@
   /* ── 控制項 ── */
   function renderControls() {
     $('enable').checked = !isDisabled();
-    $('guard').checked = settings.guard !== false;
     $$('.card, details.more').forEach(elx => {
       if (elx.querySelector('.t-label') || elx.id === 'more') elx.classList.toggle('disabled-area', isDisabled());
     });
     const cur = settings.siteScene[host] || 'auto';
     $$('.seg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.scene === cur)));
     $('sceneHint').textContent = cur === 'auto' ? '自動辨識' : '已固定：' + SCENE_LABEL[cur];
-    $('moreNote').textContent = '場景：' + (cur === 'auto' ? '自動' : SCENE_LABEL[cur]) + '　護欄：' + (settings.guard !== false ? '開' : '關');
+    $('moreNote').textContent = '場景：' + (cur === 'auto' ? '自動' : SCENE_LABEL[cur]);
     renderDevice();
   }
 
@@ -273,16 +272,6 @@
         ? '你的基準 ' + fmt(res.base) + ' LUFS（依你的使用習慣' + (res.baseFrozen ? '，已定案' : '，持續觀察中') + '）'
         : '暫用預設基準 ' + fmt(res.base) + ' LUFS（正在觀察你的習慣 ' + res.baseN + '/3）';
 
-    // 護欄狀態
-    const g = res.guard;
-    if (g) {
-      const bits = [];
-      bits.push(g.enabled ? '護欄開啟中' : '護欄已關閉');
-      if (g.enabled && g.cooldownMs > 0) bits.push('冷卻中（剩 ' + Math.ceil(g.cooldownMs / 1000) + ' 秒）');
-      if (g.offset) bits.push('已累計下壓 ' + g.offset.toFixed(1) + ' dB');
-      $('guardNote').textContent = bits.join('・');
-    } else $('guardNote').textContent = '';
-
     renderLearned(scene, res);
     renderWhy(res, scene);
     renderSuggest(res, target);
@@ -364,8 +353,7 @@
       offsets: { g: 0.6, s: 1.2, p: 0, h: 0.9, hs: 0.4, total: 3.1 },
       learnN: 7, learnOn: true, calProgress: 1, baseProgress: 0.33,
       volStreak: 3, volStreakDir: 1,
-      sceneConfidence: 1.2, sceneSource: 'auto', sceneSignals: ['標題含「教學」', '語音頻段比例高'],
-      guard: { enabled: true, cooldownMs: 0, lastAt: null, offset: 0 }
+      sceneConfidence: 1.2, sceneSource: 'auto', sceneSignals: ['標題含「教學」', '語音頻段比例高']
     };
     renderStatus(res);
     model = { n: 7, g: 0.6, s: { speech: 1.2 }, p: { day: 0 }, h: { 'bilibili.com': 0.9 },
@@ -447,11 +435,6 @@
       $('reset').textContent = '重設';
       renderLearned();
       poll();
-    });
-
-    $('guard').addEventListener('change', async e => {
-      await saveSettings(s => { s.guard = e.target.checked; });
-      renderControls();
     });
 
     const nudge = db => async () => {

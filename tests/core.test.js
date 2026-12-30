@@ -12,10 +12,10 @@ const path = require('node:path');
 const Core = require(path.join(__dirname, '..', 'core.js'));
 
 const {
-  db2lin, lin2db, msToLufs, gatedLufs, medianLufs, histLufs, histMedianLufs, SCENES,
+  db2lin, lin2db, msToLufs, gatedLufs, medianLufs, histLufs, SCENES,
   normalizeDelta, streakFactor, applyLearn, biasUpdate, offsetsFor, resolveTarget, baselineSample, freezeBaseline,
   targetGain, calGain, sceneScores, argmax, pickScene, rampStep, gainTau, REL, DEFAULT_BASE,
-  LEARN_IMPLICIT_STEP, guardRecover,
+  LEARN_IMPLICIT_STEP,
   biasConfidence, switchReasonText, compareVersions, isNewerVersion, pageKey, isWatchUrl, migrateModel
 } = Core;
 
@@ -101,39 +101,6 @@ test('histLufs：直方圖量得到接近真實的響度', () => {
   h[100] = 600;                       // -20 LUFS 所在的那一格（0.5 dB 一格）
   const r = histLufs(h, 600);
   assert.ok(Math.abs(r - (-20)) < 0.6, 'got ' + r);
-});
-
-test('histMedianLufs：不到 30 秒（histN < 300）回傳 null', () => {
-  const h = new Uint32Array(140);
-  h[108] = 299;
-  assert.equal(histMedianLufs(h, 299), null);
-  assert.equal(histMedianLufs(null, 300), null);
-});
-
-test('histMedianLufs：3 秒 -6 LUFS + 27 秒 -16 LUFS 取中位數約 -16 LUFS', () => {
-  const h = new Uint32Array(140);
-  const binOf = L => Math.min(139, Math.max(0, Math.floor((L + 70) / 0.5)));
-  h[binOf(-6)] = 30;                    // 3 秒大聲片頭
-  h[binOf(-16)] = 270;                  // 27 秒正常正片
-  const r = histMedianLufs(h, 300);
-  assert.ok(Math.abs(r - (-16)) <= 0.5, 'got ' + r);
-});
-
-test('histMedianLufs：忽略 -50 LUFS 以下的格', () => {
-  const h = new Uint32Array(140);
-  const binOf = L => Math.min(139, Math.max(0, Math.floor((L + 70) / 0.5)));
-  h[binOf(-60)] = 300;                  // 靜音／極小聲不列入中位數
-  h[binOf(-16)] = 150;
-  const r = histMedianLufs(h, 450);
-  assert.ok(Math.abs(r - (-16)) <= 0.5, 'got ' + r);
-});
-
-test('histLufs：整段功率平均仍會被大聲片頭拉高（對照 histMedianLufs）', () => {
-  const h = new Uint32Array(140);
-  const binOf = L => Math.min(139, Math.max(0, Math.floor((L + 70) / 0.5)));
-  h[binOf(-6)] = 30;
-  h[binOf(-16)] = 270;
-  assert.ok(histLufs(h, 300) > histMedianLufs(h, 300) + 1.5, 'gated average should be pulled up');
 });
 
 test('db2lin 與 lin2db 往返一致（分貝與線性平方互轉）', () => {
@@ -411,36 +378,6 @@ test('gainTau：降增益快、升增益慢', () => {
   assert.equal(gainTau('speech', -1), SCENES.speech.tauDown);
   assert.equal(gainTau('speech', 1), SCENES.speech.tauUp);
   assert.ok(gainTau('speech', -1) < gainTau('speech', 1));
-});
-
-test('guardRecover：距離上次觸發未滿 8 秒不回補', () => {
-  assert.equal(guardRecover(-5.2, { idleMs: 0, drift: 0, dtSec: 1 }), -5.2);
-  assert.equal(guardRecover(-5.2, { idleMs: 7999, drift: 0, dtSec: 1 }), -5.2);
-  assert.ok(guardRecover(-5.2, { idleMs: 8000, drift: 0, dtSec: 1 }) > -5.2);
-});
-
-test('guardRecover：內容仍大聲（drift > 4.5）時不回補', () => {
-  assert.equal(guardRecover(-5.2, { idleMs: 20000, drift: 4.6, dtSec: 1 }), -5.2);
-  assert.equal(guardRecover(-5.2, { idleMs: 20000, drift: 4.5, dtSec: 0.2 }) > -5.2, true); // 門檻本身可回補
-});
-
-test('guardRecover：回補結果永遠 <= 0', () => {
-  assert.equal(guardRecover(0, { idleMs: 20000, drift: 0, dtSec: 1 }), 0);
-  assert.equal(guardRecover(1, { idleMs: 20000, drift: 0, dtSec: 1 }), 1); // 正數不是護欄狀態，原值回傳
-  let off = -0.3;
-  for (let i = 0; i < 100; i++) { off = guardRecover(off, { idleMs: 20000, drift: 0, dtSec: 0.5 }); assert.ok(off <= 0); }
-  assert.equal(off, 0);
-});
-
-test('guardRecover：從 -5.2 起 drift 回到 0 後約 6 秒內回到 0 且不震盪', () => {
-  let off = -5.2, prev = off;
-  for (let i = 0; i < 40; i++) { // 40 × 0.15 秒 = 6 秒
-    off = guardRecover(off, { idleMs: 8000 + i * 150, drift: 0, dtSec: 0.15 });
-    assert.ok(off >= prev, '應單調往 0 前進'); // 不回退、不震盪
-    assert.ok(prev - off <= 1.0 * 0.15 + 1e-9, '每秒最多回補 1 dB');
-    prev = off;
-  }
-  assert.equal(off, 0);
 });
 
 /* ───────────── 六、介面用的透明欄位 ───────────── */

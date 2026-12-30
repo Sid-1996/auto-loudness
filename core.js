@@ -1,4 +1,4 @@
-// Auto Loudness v3.4.2 — 純邏輯核心（不含任何瀏覽器 API）
+// Auto Loudness v3.4.3 — 純邏輯核心（不含任何瀏覽器 API）
 // 這份檔案同時被兩個地方使用：
 //   1) 內容腳本：依 manifest.json 的順序先載入 core.js，再載入 content.js（取用 globalThis.ALCore）
 //   2) Node 測試：require('../core.js')（tests/core.test.js）
@@ -66,31 +66,14 @@
     return n2 ? msToLufs(s2 / n2) : null;
   }
 
-  // 整支影片的被動量測直方圖中位數（T7）：只看 > -50 LUFS 的格，回傳中位數所在格的中心 LUFS。
-  // 和功率平均不同，3 秒大聲片頭不會把 27 秒正常內容的估計拉高；至少 30 秒有效樣本（histN>=300）才算數。
-  function histMedianLufs(hist, histN) {
-    if (!hist || histN < 300) return null;
-    let total = 0;
-    const first = 40; // bin 40 中心 -49.75 LUFS（> -50）
-    for (let i = first; i < 140; i++) total += hist[i] || 0;
-    if (!total) return null;
-    const half = total / 2;
-    let acc = 0;
-    for (let i = first; i < 140; i++) {
-      acc += hist[i] || 0;
-      if (acc >= half) return -70 + (i + 0.5) * 0.5;
-    }
-    return null;
-  }
-
   /* ───────────── 場景定義 ─────────────
      o: 預設目標響度(LUFS)  tauDown/tauUp: 降/升增益的時間常數(秒)
-     boost/cut: 最大增益/衰減(dB)  knee: 軟限幅起點(線性振幅) */
+     boost/cut: 開頭校準的最大增益/衰減(dB) */
   const SCENES = {
-    speech: { o: -16, tauDown: 0.6, tauUp: 3.0, boost: 12, cut: 15, knee: 0.5 },
-    action: { o: -18, tauDown: 0.25, tauUp: 2.5, boost: 9, cut: 18, knee: 0.35 },
-    music:  { o: -15, tauDown: 3.0, tauUp: 8.0, boost: 6, cut: 10, knee: 0.7 },
-    short:  { o: -16, tauDown: 0.4, tauUp: 2.0, boost: 12, cut: 15, knee: 0.5 }
+    speech: { o: -16, tauDown: 0.6, tauUp: 3.0, boost: 12, cut: 15 },
+    action: { o: -18, tauDown: 0.25, tauUp: 2.5, boost: 9, cut: 18 },
+    music:  { o: -15, tauDown: 3.0, tauUp: 8.0, boost: 6, cut: 10 },
+    short:  { o: -16, tauDown: 0.4, tauUp: 2.0, boost: 12, cut: 15 }
   };
   const SCENE_KEYS = Object.keys(SCENES);
   // 場景相對於「基準」的聽感修正（遊戲/動作瞬間感強，音樂較有包覆感）
@@ -408,21 +391,6 @@
     return delta < 0 ? S.tauDown : S.tauUp;
   };
 
-  /* ───────────── 護欄回補 ─────────────
-     護欄下壓（gOff < 0）後不會永久殘留：距離上次觸發滿 8 秒、且內容回到鎖定估計附近
-     （drift 不超過 GUARD_DB/2 = 4.5 dB）時，每秒最多回補 1 dB，最高回到 0
-     （= 鎖定當下的增益）。絕不為正：相對鎖定值只往下，只是能慢慢回到鎖定值。 */
-  const GUARD_RECOVER_IDLE_MS = 8000;
-  const GUARD_RECOVER_DRIFT_DB = 4.5;
-  const GUARD_RECOVER_RATE = 1; // dB/秒
-  function guardRecover(gOff, { idleMs = 0, drift = 0, dtSec = 0 } = {}) {
-    if (!(gOff < 0)) return gOff;
-    if (idleMs < GUARD_RECOVER_IDLE_MS) return gOff;
-    if (drift > GUARD_RECOVER_DRIFT_DB) return gOff;
-    const dt = Math.max(0, Number(dtSec) || 0);
-    return Math.min(0, gOff + GUARD_RECOVER_RATE * dt);
-  }
-
   /* ───────────── 版本比較（更新通知用） ───────────── */
   // "v3.2.0"、"3.2"、"3.2.0-beta.1" 都能比：忽略 v 前綴與 +build，
   // 缺少的段視為 0（3.2 == 3.2.0），預發布版（-beta）比同號正式版小。
@@ -496,7 +464,7 @@
 
   return {
     clamp, ramp, db2lin, lin2db, msToLufs, meanOf, median, ABS_GATE_MS, LIVE_GATE_MS,
-    gatedLufs, medianLufs, histLufs, histMedianLufs,
+    gatedLufs, medianLufs, histLufs,
     SCENES, SCENE_KEYS, REL, DEFAULT_BASE, baseFor, offsetsFor, resolveTarget, targetGain, calGain,
     DEVICES, DEVICE_KEYS, deviceOf, targetForDevice, settingsForDevice,
     modelForDevice, seedDeviceModel, deviceModelRef, resolveTargetForDevice,
@@ -504,7 +472,7 @@
     normalizeDelta, streakFactor, applyLearn, biasUpdate, freezeBaseline, baselineSample, migrateModel,
     RX, HOST, PATH_RULES, argmax, sceneScores,
     SWITCH_MARGIN, SWITCH_MARGIN_FRESH, SWITCH_GAP, SWITCH_FRESH, SWITCH_CONFIRM, pickScene,
-    rampStep, gainTau, guardRecover, GUARD_RECOVER_IDLE_MS, GUARD_RECOVER_DRIFT_DB, GUARD_RECOVER_RATE,
+    rampStep, gainTau,
     parseVersion, compareVersions, isNewerVersion, pageKey, isWatchUrl,
     BIAS_CONF_SAMPLES, biasConfidence, SWITCH_REASON_TEXT, switchReasonText
   };

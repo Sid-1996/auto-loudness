@@ -40,15 +40,15 @@
 ### 3. 音訊處理與狀態機（本專案最高風險區）
 
 1. **接管不可逆**：`createMediaElementSource()` 無法撤銷。接管前 **MUST** 同時滿足 `ctx.state === 'running'`（`ensureCtxRunning()`）、`canHook(el)`（同源／blob／有 `crossorigin`、無 `mediaKeys`）、網站未停用。**MUST NOT** 以「使用者有互動過」取代 `ctx.state === 'running'`。
-2. **訊號鏈**：`media element → MediaElementSource → GainNode(AGC) → WaveShaper(軟限幅) → destination`；量測分支獨立前饋，不影響輸出。**MUST NOT** 使用 `DynamicsCompressorNode`（自動補償增益會破壞校準）或 `AudioWorklet`（CSP 會擋）。
+2. **訊號鏈**：`media element → MediaElementSource → GainNode → destination`；量測分支獨立前饋，不影響輸出。播放內容不經 WaveShaper、動態限幅或壓縮。
 3. **增益漸變**：所有增益變化 **MUST** 經 `rampTo()`（`setTargetAtTime`）；降增益快、升增益慢。唯一例外是 `START_DB = -9` 的初始與換片 `reset()` 直接到位。
-4. **三種響度估計不可混用**：校準用 `medianLufs`（抗片頭爆音）、護欄用 `gatedLufs`（BS.1770 門檻）、30 秒一次性偏小聲修正用 `histMedianLufs`。
+4. **響度估計用途**：開頭校準用 `medianLufs`；`gatedLufs` 只供鎖定後狀態顯示，不能驅動增益；`histLufs` 只用於整支影片記憶與學習。
 5. **校準上限**：`CAL_BOOST_MAX` 只限制「內容增益」（`calGain()`），網站小音量補償 `−vTerm` 全額保留；**MUST NOT** 把兩者相加後一起裁切。`CAL_BLOCKS = 30` **刻意不縮短**（抗 1 秒大聲片頭）。
-6. **鎖定語意**：`phase === 'locked'` 後增益不隨音量起伏漂移；場景切換只更新 `this.scene` 與 `shaper.curve`，**MUST NOT** 改 `this.O`、不 `rampTo`。`retarget()` 是唯一讓已鎖定影片平順移動的入口。
-7. **護欄判斷**：超出量看實際輸出且**不可加 `bias`**（會與 `estC = calC + bias` 互相抵銷）；下壓量用**目標增益 `gT`** 計算，不是漸變中的 `g`。`gOff` 只降不升，回補上限 `0`。
-8. **換片重置**：`reset()` **MUST** 先 `finalize()` 舊片，再將增益立即設回 `START_DB`，並歸零所有每支影片狀態（`corrected`、`v0/vC`、`healCheck` 的 `lastCt / stallSince / sawCtxDown / reloadTried / healStage`、`blocks`）。
+6. **鎖定語意**：`phase === 'locked'` 後內容響度、爆音與場景變化都不能改變增益。使用者改目標、nudge 或操作網站元素音量時才可移動增益。
+7. **保留內容動態**：不要新增播放中的響度追蹤、爆音護欄、30 秒修正、WaveShaper 軟限幅或動態壓縮器。
+8. **換片重置**：`reset()` **MUST** 先 `finalize()` 舊片，再將增益立即設回 `START_DB`，並歸零所有每支影片狀態（`v0/vC`、`healCheck` 的 `lastCt / stallSince / sawCtxDown / reloadTried / healStage`、`blocks`）。
 9. **自癒分級**：停滯 ≥3 秒只 `el.play()`；再 6 秒仍不動且 `readyState === 0` 才 `el.load()`（每片一次）。**MUST NOT** 在 `readyState > 0` 時呼叫 `el.load()` 打掉網站播放器狀態。
-10. **直播**：`duration === Infinity` 時 **`afterLock()` 不記基準、`finalize()` 不學偏移／不寫影片記憶、不做 30 秒修正**；使用者的 `nudge`／音量鍵仍照常學習。
+10. **直播**：`duration === Infinity` 時 **`afterLock()` 不記基準、`finalize()` 不學偏移／不寫影片記憶**；使用者的 `nudge`／音量鍵仍照常學習。
 
 ### 4. 儲存、相容性與並發
 
@@ -87,7 +87,7 @@ Reviewer 順序：先讀 `AGENTS.md` 的「產品原則」與「已知限制」�
 
 ### A. 產品原則（違反即 Block）
 
-- [ ] **A1** 開頭約 3 秒校準後即鎖定；播放中沒有新增持續調整增益的邏輯（僅護欄與每片最多一次、約 30 秒、≥6 dB 且偏小聲的 τ=5s 修正）。
+- [ ] **A1** 開頭約 3 秒校準後即鎖定；播放中的音訊強弱不會再驅動增益變化。
 - [ ] **A2** 目標響度由使用者掌控：手動目標優先於自動推算；音量測試頁寫入目前選定裝置的目標。
 - [ ] **A3** 需要權限／設定時有主動引導（引導頁、徽章、頁內提醒、一鍵腳本）；未生效時有明確 `skip` 說明。
 - [ ] **A4** 學習透明：彈窗看得到基準、偏移、觀察進度、場景依據；學習開關生效。
@@ -105,13 +105,13 @@ Reviewer 順序：先讀 `AGENTS.md` 的「產品原則」與「已知限制」�
 
 - [ ] **C1** 接管前確認 `ctx.state === 'running'` 且 `canHook(el)`（含 `mediaKeys`／跨來源 CORS 檢查）；沒有任何路徑會在 suspended context 下接管。
 - [ ] **C2** 所有增益變更加過 `rampTo()`；除了 `START_DB` 初始／`reset()`，沒有直接 `setValueAtTime` 跳變。
-- [ ] **C3** 校準／護欄／30 秒修正分別用 `medianLufs`／`gatedLufs`／`histMedianLufs`；`CAL_BOOST_MAX` 只裁內容增益、不裁 `−vTerm`。
-- [ ] **C4** 鎖定後 `setScene` 不改 `this.O`、不 `rampTo`；`lockScene` 用於 `gainTargetFor` 與護欄判斷。
-- [ ] **C5** 護欄判斷式**沒有加 `bias`**；下壓量用 `gT` 而非 `g`；`gOff ≤ 0` 且回補有空閒／drift／速率限制。
+- [ ] **C3** 校準用 `medianLufs`；`CAL_BOOST_MAX` 只裁內容增益、不裁 `−vTerm`。
+- [ ] **C4** 鎖定後場景變動與音訊響度量測都不改 `this.O` 或增益；`lockScene` 用於使用者操作時的增益計算。
+- [ ] **C5** 鎖定後沒有內容驅動的增益修正、護欄或軟限幅。
 - [ ] **C6** `v0` 只在第一次真的有聲音時建立；1.5 秒內無使用者操作卻音量變化時走「網站自己改音量」重定基準，不學習。
 - [ ] **C7** `reset()` 先 `finalize()`，立即回到 `START_DB`，並清空 `blocks` 與所有自癒／修正／每片狀態。
 - [ ] **C8** 自癒分兩級；`el.load()` 只在不曾載入（`readyState === 0`）時執行且每片一次。
-- [ ] **C9** 直播（`duration === Infinity`）不記基準、不學 `bias`／`vm`、不做 30 秒修正；`durationchange` 與 `reset()` 有重判／歸零。
+- [ ] **C9** 直播（`duration === Infinity`）不記基準、不學 `bias`／`vm`；`durationchange` 與 `reset()` 有重判／歸零。
 - [ ] **C10** 未使用 `DynamicsCompressorNode` 或 `AudioWorklet`；量測分支與輸出分支分離。
 
 ### D. 儲存、相容性與並發
@@ -134,7 +134,7 @@ Reviewer 順序：先讀 `AGENTS.md` 的「產品原則」與「已知限制」�
 
 - [ ] **F1** 新樣式只用 `ui.css` token，深色／淺色皆通過檢查；沒有硬編碼的主題色。
 - [ ] **F2** 介面文字繁體中文、無簡繁混用；數字有單位且使用 `ui.js` 格式化工具。
-- [ ] **F3** 「為什麼是這個音量？」、未生效原因、護欄／場景／學習狀態在彈窗可見且數值不與 `status` 矛盾。
+- [ ] **F3** 「為什麼是這個音量？」、未生效原因、場景／學習狀態在彈窗可見且數值不與 `status` 矛盾。
 - [ ] **F4** 無 `chrome.*` 開啟頁面時不擲未捕獲例外；LLM 只送 host／title／channel，不送音訊或個人資料。
 
 ### G. 驗證與文件
@@ -160,7 +160,6 @@ Reviewer 順序：先讀 `AGENTS.md` 的「產品原則」與「已知限制」�
 
 1. 在 `ctx.state !== 'running'` 時接管媒體元素 → 影片永遠不前進、播放器卡死。
 2. 讓網站自己的 `createMediaElementSource` 擲出未處理的 `InvalidStateError` → B站 換片後黑畫面、整頁像死掉。
-3. 護欄判斷式加上 `bias`，或下壓量用 `g` 而非 `gT` → 突發大聲完全不觸發或正常內容誤觸。
 4. 把 `CAL_BOOST_MAX` 套在總增益上 → 低網站音量時的補償被吃掉。
 5. 縮短 `CAL_BLOCKS` 或改用平均值校準 → 1 秒大聲片頭主導鎖定，整片偏小聲十餘 dB。
 6. 在 `readyState > 0` 時呼叫 `el.load()` 或讓自癒狀態跨片殘留 → 打掉網站播放器狀態、下一支無法自癒。

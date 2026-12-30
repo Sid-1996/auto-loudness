@@ -10,7 +10,6 @@
   const DEF = {
     disabledHosts: [],
     siteScene: {},
-    guard: true,
     learn: true,
     updateCheck: true,
     llm: { enabled: false, provider: 'ollama', endpoint: 'http://localhost:11434', model: 'qwen2.5:1.5b', apiKey: '' }
@@ -216,7 +215,7 @@
     // 目標寫進目前選的裝置設定檔（和音量測試頁一致）；未指定裝置就是共用目標
     if (devChoice !== 'default') device.targets = { ...(device.targets || {}), [devChoice]: target };
 
-    // 只覆寫這個頁面負責的欄位；其餘欄位（target 以外的 guard / learn / 自訂欄位…）原封不動保留
+    // 只覆寫這個頁面負責的欄位；其餘欄位（target 以外的 learn / 自訂欄位…）原封不動保留
     const next = { ...cur, disabledHosts: hosts, siteScene, device, updateCheck: $('updateOn').checked };
     if (devChoice === 'default') next.target = target;
     next.llm = { ...(cur.llm || {}), enabled: $('llmOn').checked, provider: $('provider').value,

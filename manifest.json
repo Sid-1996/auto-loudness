@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Auto Loudness",
-  "version": "3.4.2",
+  "version": "3.4.3",
   "minimum_chrome_version": "111",
   "description": "Calibrates each video's loudness once (BS.1770 LUFS) and locks it — no more volume jumps between videos.",
   "permissions": [

@@ -8,7 +8,7 @@
 作者（Sid）主要使用的網站是 **B站（bilibili.com）**；Chrome 版本 158、Windows。
 
 ## 產品原則（決策依據，不要違背）
-1. **開頭校準、之後鎖定**：約 3 秒內校準完就鎖定增益。使用者明確表示「播放中持續調整會變成干擾」。例外：①「護欄」（相對鎖定增益只往下壓、有冷卻時間，可緩慢回補到鎖定值為止，可關閉）；②每支影片最多一次、約 30 秒時、僅在估計誤差 ≥ 6 dB 且偏小聲時的緩慢修正（τ=5 秒）。
+1. **開頭校準、之後鎖定**：約 3 秒內用內容響度校準固定增益，之後不依音訊內容強弱、高潮或爆音改變增益。保留原始動態；不做播放中爆音壓制、軟限幅或 30 秒偏小聲修正。使用者明確改目標、按彈窗微調或操作網站音量時，才依該操作調整輸出。
 2. **目標響度由使用者掌控**：可用「音量測試」頁找出舒服的音量，或直接輸入數值；預設才是自動推算。
 3. **盡量全自動，需要權限／設定時要主動、便捷地引導**（引導頁、工具列徽章、頁內提醒、一鍵腳本、即時檢測）。
 4. **越用越貼合**：從使用者調整音量的行為學習，而且要透明（彈窗顯示基準、偏移、觀察進度）。
@@ -19,37 +19,34 @@
 |---|---|
 | `manifest.json` | MV3；權限只有 `storage` + `alarms` + `<all_urls>`（`alarms` 用於定期檢查新版本；沒有 `update_url`，Chrome 不會自動更新）；兩個 content script：`mainworld.js`（`world:"MAIN"`，先跑）與 `core.js`+`content.js`（隔離世界），皆 `document_start`、`all_frames` |
 | `mainworld.js` | **MAIN world 相容補丁**：攔截 `AudioContext.prototype.createMediaElementSource`，元素已被接走時回傳同 context 的**靜音替代節點**（gain 0），避免網站自己的音訊程式擲例外而卡死播放器 |
-| `core.js` | **純邏輯核心**（無瀏覽器 API）：響度計算（`gatedLufs` 給護欄、`medianLufs` 給校準用、`histMedianLufs` 供 30 秒一次性偏小聲修正）、學習權重（`LEARN_IMPLICIT_STEP` 隱式步長 0.5）、目標響度、增益公式（`targetGain`／校準用的 `calGain`）、護欄回補（`guardRecover`）、場景評分與防抖動、漸變數學、版本比較（`compareVersions`/`isNewerVersion`）、輸出裝置設定檔（`DEVICES`/`deviceOf`/`targetForDevice`/`modelForDevice`/`deviceModelRef`/`resolveTargetForDevice`）、換片看門狗用的網址鍵（`pageKey`）與播放頁判斷（`isWatchUrl`）。瀏覽器掛在 `globalThis.ALCore`，Node 用 `require` 取用 |
+| `core.js` | **純邏輯核心**（無瀏覽器 API）：響度計算（`medianLufs` 用於校準，`gatedLufs` 用於顯示／學習）、學習權重、目標響度、增益公式（`targetGain`／校準用的 `calGain`）、場景評分與防抖動、漸變數學、版本比較、輸出裝置設定檔、換片看門狗網址鍵與播放頁判斷。瀏覽器掛在 `globalThis.ALCore`，Node 用 `require` 取用 |
 | `content.js` | **核心**，單一 IIFE（約 1200 行）：量測、校準、學習、場景辨識、接管媒體元素、`devicechange` 偵測與一鍵切換提醒、換片看門狗、彈窗/提醒訊息；純邏輯一律取用 `core.js` |
 | `background.js` | service worker：選用的 LLM 場景分類、安裝引導、工具列徽章、自動播放檢測、版本更新檢查（只提醒，不自動更新／下載） |
 | `ui.css` / `ui.js` | **共用設計系統**：色彩/圓角/間距/字階/狀態色 token、深色淺色、四個頁面共用；含刻度尺、增益條、進度條的繪製工具 |
-| `popup.html/js` | 工具列彈窗：即時狀態、**「為什麼是這個音量？」目標分解**、這支太大聲/太小聲、**連續同方向調整→建議目標一鍵套用**、**現在用什麼聽（喇叭／耳機，再點一次可取消指定）**、網站開關、場景固定、護欄開關、重設、新版本提醒、贊助連結；明確說明未生效原因（`occupied`/`gesture`/`unsupported`/`paused`/`nomedia`） |
+| `popup.html/js` | 工具列彈窗：即時狀態、**「為什麼是這個音量？」目標分解**、這支太大聲/太小聲、**連續同方向調整→建議目標一鍵套用**、**現在用什麼聽（喇叭／耳機，再點一次可取消指定）**、網站開關、場景固定、重設、新版本提醒、贊助連結；明確說明未生效原因（`occupied`/`gesture`/`unsupported`/`paused`/`nomedia`） |
 | `welcome.html/js` | 設定引導頁（首次安裝/更新自動開啟）：① 自動啟動 ② 釘選 ③ 舒適音量 ④ 無痕 ⑤ 進階 |
 | `calibrate.html/js` | **音量測試**頁：播放測試音（`sounds/` 有真實錄音就用，沒有才用合成音），讓使用者調到舒服的音量並存成目標（存到目前指定的輸出裝置；頁面已載入 `core.js`） |
 | `options.html/js` | 進階設定：停用網站、場景固定、目標響度（含「開啟音量測試」按鈕；目標寫入目前選定的輸出裝置，未指定時寫共用 `settings.target`）、**輸出裝置（喇叭／耳機／未指定＋提醒開關）**、LLM（Ollama / OpenAI 相容）、檢視學到的資料、版本與更新、贊助連結 |
 | `icons/` | 16/32/48/128 PNG（用純 Python 繪製，均衡器長條圖樣） |
 | `sounds/` | 音量測試用的真實錄音（`voice.ogg` 等人聲、`game.ogg` 爆炸；找不到就用合成音）。要換成自己的錄音看 `sounds/README.md` |
-| `tests/core.test.js` | **測試腳本**（Node、零外部依賴）：`node tests/core.test.js`。覆蓋響度計算、學習權重與限幅（含隱式步長 0.5）、目標響度推算、場景防抖動、漸變數學、護欄回補、版本比較、輸出裝置設定檔（隔離、種子、目標覆蓋）、換片看門狗網址鍵 `pageKey` 與播放頁判斷 `isWatchUrl` |
+| `tests/core.test.js` | **測試腳本**（Node、零外部依賴）：`node tests/core.test.js`。覆蓋響度計算、學習權重與限幅（含隱式步長 0.5）、目標響度推算、場景防抖動、漸變數學、版本比較、輸出裝置設定檔（隔離、種子、目標覆蓋）、換片看門狗網址鍵 `pageKey` 與播放頁判斷 `isWatchUrl` |
 | `tests/sound-check.js` | 音量測試三個合成音的健全性檢查：`node tests/sound-check.js`（零外部依賴，直接從 `calibrate.js` 抽 `genSpeech/genMusic/genAction` 來跑）。輸出峰值／RMS／波峰因數／DC／過零率／諧波性／頻譜質心／近似 LUFS，並把 WAV 寫到 `%TEMP%` 方便試聽 |
 
 ## 音訊處理（content.js）
-訊號鏈：`media element → MediaElementSource → GainNode(AGC) → WaveShaper(軟限幅) → destination`
+訊號鏈：`media element → MediaElementSource → GainNode → destination`；沒有 WaveShaper 或動態限幅器。
 
 量測分支（不影響輸出）：`src → 雙聲道升混 GainNode(explicit 2, speakers) → highpass 38.13Hz → highshelf 1681.97Hz +4dB → ChannelSplitter → 左/右 Analyser(fft 16384)`；另有 `sAn`（fft 4096）供頻譜特徵。
 
-- **響度**：K 加權 → 每 100ms 一個區塊的均方（**左右聲道功率相加**，BS.1770 做法）→ 絕對門檻 -70 LUFS、相對門檻 -10 dB（`gatedLufs`，護欄用）。校準階段改用 `medianLufs`：只看有效（> -50 LUFS）區塊取中位數（dB 域），避免短促大聲塊把平均值拉高、相對門檻反而排除正片（0.5 秒片頭音效會讓 `gatedLufs` 偏差 12 dB 以上）。區塊先除以 `v²`（網站元素音量），得到「內容本身」的響度。
+- **響度**：K 加權 → 每 100ms 一個區塊的均方（**左右聲道功率相加**，BS.1770 做法）→ 絕對門檻 -70 LUFS、相對門檻 -10 dB。開頭校準用 `medianLufs`：只看有效（> -50 LUFS）區塊取中位數（dB 域），降低短促片頭對起播增益的影響。區塊先除以 `v²`（網站元素音量），得到「內容本身」的響度。鎖定後仍量測供狀態顯示與影片記憶使用，但不以內容響度變化控制增益。
 - **計時**：全域 `setInterval(150ms)` 遍歷 `active` 引擎；用 `ctx.currentTime` 差補算漏掉的樣本，分頁被節流也不會漏。
-- **增益公式**：`g = clamp(O − C, −cut, +boost) − 20·log10(v0)`。`O` 是目標響度，`C` 是內容響度，`v0` 是**這支影片第一次真的有聲音時**的網站音量（固定基準；靜音期間不記，避免開聲時被當成猛調大 → 爆音）。輸出 = `O + 20·log10(v/v0)`，所以網站音量鍵是**相對調整**，不會和 AGC 對抗，也不會被換場景／重算增益時還原。`vC` 則是「已認可的目前音量」，只用來算學習用的 dB 差。
-  **例外（防炸耳）**：近 1.5 秒內沒有使用者操作（pointer/key/wheel）卻發生音量變化，代表是**網站自己改的**（TikTok／抖音的自動音量、廣告）→ 直接重新定基準（`v0 = vC = v`），輸出不受影響、也不學習；只有使用者操作造成的音量變化才是「相對調整」。鎖定後由 `holdOutputOnSiteVol()` 立刻重算增益（網站調大 → τ=`GUARD_FAST_TAU` 快速壓回；調小 → τ=`GUARD_TAU` 較慢補回），所以網站自己 +20 dB 不會變成爆音、-20 dB 也不會突然變小聲；補償的目標增益已在安全位置時，護欄不佔用冷卻（`duck < 0.05` 直接略過）。
-- **平順漸變**：所有增益變更都經過 `rampTo()`（`GainNode.gain.setTargetAtTime`），以時間常數往目標逼近：降增益用場景的 `tauDown`（快，怕太吵）、升增益用 `tauUp`（慢，怕突然變大聲）；一般護欄 0.6 秒、即時護欄 0.12 秒、彈窗回饋 0.25 秒。`this.gT`＝目標增益、`this.g`＝實際套用值（每 150ms 從 `gain.gain.value` 讀回）。
+- **增益公式**：`g = clamp(O − C, −cut, +boost) − 20·log10(v0)`。`O` 是目標響度，`C` 是開頭校準的內容響度，`v0` 是**這支影片第一次真的有聲音時**的網站音量。鎖定後固定此增益，不追隨內容強弱、高潮或爆音；網站元素音量滑桿與使用者明確改目標／微調仍可調整輸出。
+- **網站自行改元素音量**：近 1.5 秒沒有使用者操作卻發生元素音量變化時，重新定基準（`v0 = vC = v`），不學習；鎖定後不重算增益，元素音量變化照網站本身輸出。
+- **平順漸變**：開頭校準、換片與使用者明確改目標／微調都經過 `rampTo()`（`GainNode.gain.setTargetAtTime`）。播放內容鎖定後不會因響度量測或網站自行改元素音量觸發增益漸變。
 - **階段**（`this.phase`）：
-  1. `calibrating`：新影片開始時**立即**以 `START_DB=-9` 起步（建構子 `gain.value = db2lin(START_DB)`；換片 `reset()` 用 `cancelScheduledValues` + `setValueAtTime` 直接到位，不再從 0 dB 滑落），避免大聲開場前幾拍沒被保護；≥3 個區塊（0.3 秒）後給第一次估計（tc 0.25），之後小幅修正（tc 1.0）；**校準期間內容增益最多只加 `CAL_BOOST_MAX=6` dB**（片頭淡入／靜音容易被誤估成「很小聲」，猛加會炸耳）。這個上限只限制「內容增益」（`calGain()`），網站小音量的補償 `−vTerm` 全額保留（以前直接把總增益 `min(want, 6)` 會讓低網站音量時補償被吃掉）。估計量用 `medianLufs`；累積 `CAL_BLOCKS=30` 個有效區塊（> -50 LUFS，約 3 秒）後鎖定（聲音零碎時 `CAL_MAX_MS=15s` 且 ≥10 個也鎖）；**刻意不縮短**：1 秒大聲片頭在 3 秒窗只占 1/3，中位數仍會選正片，縮到 1.8 秒就會鎖在片頭（整片偏小聲 16 dB）。鎖定時記下 `estC = Cs + bias`，以 `CAL_LOCK_TAU=1.0` 秒平滑補上被上限壓住的增益，並**清空 `this.blocks`**（避免片頭音效／爆音留在護欄滾動窗造成誤觸；副作用是 `audioFeatures()` 要再 4 秒才可用，場景音訊特徵晚一輪評估）。已知限制與 T7 修正：≥2 秒的大聲片頭仍會主導鎖定中位數，整片偏小聲；鎖定後約 30 秒（`histN >= 300`、`histMedianLufs` 直方圖中位數）時，若中位數比鎖定估計 `estC` 安靜 ≥ 6 dB（`diff <= -6`）、非直播、非影片記憶、使用者鎖定後未調音量／nudge 且最近 3 秒沒調音量，每支影片最多一次把 `estC` 換成中位數、`calC` 保留原值（`finalize()` 仍學得到原始片頭偏差），以 τ=5 秒緩慢 `rampTo(gainTargetFor(estC))`、增幅上限 +12 dB、`gOff` 不變（`this.corrected`，`reset()` 清除）；只有偏小聲才修正，偏大聲交給護欄。<1 秒的片頭音效會被中位數濾掉，約 4–5 秒內到位。
-  2. `locked`：增益不再隨音量起伏漂移。鎖定當下記下 `lockScene`：之後 `gainTargetFor`／護欄的 `over`／回補都用 `lockScene` 的 `SCENES[...]`（`boost/cut`）與鎖定時算出的 `this.O`；場景切換（`setScene`）仍更新 `this.scene`（彈窗顯示與學習歸屬）與 `shaper.curve`，但不改 `this.O`、不 `rampTo`。`retarget()`（使用者改目標／學到新偏移）仍可讓已鎖定影片平順移動。**護欄**（`settings.guard=false` 可關，相對鎖定增益只降不升，可緩慢回補到鎖定值為止；下壓量記在 `this.gOff`，換場景不會被還原）分兩級；判斷式看的是實際輸出超出目標多少 `Cs + g + vTerm − O`，**不可加 `bias`**（鎖定增益已用 `estC = calC + bias` 算進去，再加會互相抵銷：`bias=-8` 時 +8 dB 突發完全不會觸發，`bias=+8` 時正常內容誤觸）；下壓量改用**目標增益 `gT`** 計算（`Cs + gT + vTerm − O`），漸變中 `g` 還沒到位才不會少壓：
-     - 即時護欄（防炸耳）：短窗約 1 秒超出目標 `GUARD_FAST_DB=7` dB → 立刻下壓 `min(overGT − 2, 12)` dB（tc `GUARD_FAST_TAU=0.12` 秒）、冷卻 1.5 秒、使用者剛調音量 0.8 秒內不動作。
-     - 一般護欄：3 秒長窗超出 `GUARD_DB=9` dB → 下壓 `overT − 3` dB（tc `GUARD_TAU=0.6` 秒）、冷卻 5 秒、使用者剛調音量 3 秒內不動作。
-     - 護欄回補（`core.js` 的 `guardRecover`）：距上次護欄觸發滿 8 秒、且目前內容相對鎖定估計的偏大 `drift = gatedLufs(blocks,30) − estC` 不超過 `GUARD_DB/2 = 4.5` dB 時，每秒最多回補 1 dB（`gOff + 1·dtSec`，tc 1.0 秒），上限 0——**絕不讓增益高於鎖定當下**；距使用者上次調音量 ≥3 秒才回補。與護欄門檻（7/9 dB）之間有遲滯，不會來回觸發。
-- **軟限幅**：`WaveShaper` 曲線，線性到 `knee` 後以 tanh 收斂到 0.97。**不用 `DynamicsCompressorNode`**（Chrome 的自動補償增益會破壞響度校準）。
-- **場景**（`SCENES`）：`speech / action / music / short`，各有 `cut/boost`（speech 15/12、action 18/9、music 10/6、short 15/12）與 `knee`。`tauDown/tauUp` 仍用於 `rampTo()` 未指定時間常數時的預設值（見 `gainTau()`，降快升慢）；`SCENES.o` 目前不使用。鎖定後場景切換不再改變增益（見「階段／locked」）。
+  1. `calibrating`：新影片以 `START_DB=-9` 起步；至少 3 個區塊後開始估計，累積 `CAL_BLOCKS=30` 個有效區塊（約 3 秒）後鎖定，聲音零碎時 `CAL_MAX_MS=15s` 且至少 10 個有效區塊也鎖定。校準增益最多只加 `CAL_BOOST_MAX=6` dB，避免片頭淡入或靜音造成過度補償；鎖定時平順補上被校準上限限制的增益，記錄 `estC`，清空校準區塊。
+  2. `locked`：內容響度不再改變增益估計。鎖定時記下 `lockScene` 和目標 `O`；場景切換只更新顯示與學習歸屬，不改增益。使用者明確改目標、按彈窗微調或操作網站音量時可以調整輸出。
+- **不做內容動態壓制**：播放中沒有爆音護欄、30 秒偏小聲修正、WaveShaper 軟限幅或 `DynamicsCompressorNode`。固定增益不改變原始強弱起伏；極端峰值若超過數位滿刻度，可能由瀏覽器／作業系統輸出端削波。
+- **場景**（`SCENES`）：`speech / action / music / short` 的 `boost/cut` 用於開頭校準；`tauDown/tauUp` 只供校準或使用者觸發的平順增益轉換。鎖定後場景切換不改變增益。
 - **接管條件**（`maybeHook`）：元素在播放、未靜音、`canHook`（blob/同源/有 `crossorigin` 才行，**跨來源無 CORS 會整個變靜音**）、網站未停用、且 `audioReady()`。
 - **接管的前提（2026-12-16 修）**：`createMediaElementSource()` 不可逆，元素一旦接上就由我們的 AudioContext 決定聲音與播放。實測 Chrome 158：**context 沒在 running 就接管 → 影片永遠不會前進，之後網站換 src 也永遠載不進來（readyState 停在 0），播放器整個卡死**。所以現在 `audioReady()` 只認 `ctx.state === 'running'`（`content.js:749`），「使用者有互動過」不再當放行條件；`ensureCtxRunning()`（`content.js:223`）負責真的把 context 拉起來，失敗就**不接管**、等下一次手勢。
 - **與網站自己的音訊程式衝突（2026-12-16 修：B站換片卡死的真正原因）**：B站播放器內建「響度正規化」（`core.41b213bc.js` 的 `audioEffect`），也會對同一個 `<video>` 呼叫 `createMediaElementSource`。若我們先接管，B站這次呼叫會擲 `InvalidStateError: HTMLMediaElement already connected previously to a different MediaElementSourceNode`。它的 `getAudioContext()` 是**先設好 `this.audioCtx` 才呼叫** `createMediaElementSource`，所以例外一擲就留下「`audioCtx` 有了、`source`/`gain` 沒有」的半初始化狀態；之後每次觸發都在 `startLoudness`（`this.source.connectingEffect`）再擲一次，換片銷毀舊播放器時再走 `onDispose → turnOffLoudnessNormalization → setGain → this.gain.gain` 又擲一次 → 舊播放器銷毀中斷、新播放器接不上：**停在舊影片、畫面全黑、整頁像死掉**（2026-12-16 實際重現：URL 換了但標題／留言還是舊的，`rs=0`，舊元素 `emptied`）。
@@ -95,7 +92,7 @@
 
 ## 儲存結構（`chrome.storage.local`）
 ```
-settings: { disabledHosts[], siteScene{host:scene}, guard(bool,預設開), learn(bool,預設開),
+settings: { disabledHosts[], siteScene{host:scene}, learn(bool,預設開),
             updateCheck(bool,預設開), llm{enabled,provider,endpoint,model,apiKey},
             target{mode:'manual'|'auto', base, rel{music,action}, at},
             device{ cur:'default'|'speaker'|'headphone', at, prompt(bool,預設開),
@@ -131,7 +128,7 @@ llmCache: { "host|title|channel": scene }
 場景判斷：`sceneConfidence`(number) 與第二名的分差、`sceneScores`(object) 各場景分數、`sceneSource`(string) forced/llm/auto、
 `sceneSignals`(string[]) 判斷依據、`sceneSwitch`(object|null) 最近一次切換 `{from,to,at,reason,text,signals}`。
 
-護欄與偏差：`guard`(object) `{enabled,cooldownMs,lastAt,offset,reason,over}`（`reason` 是中文說明，例如「內容比預期大聲 12.3 dB…」）、
+相容欄位：`guard`(object) 固定回傳 `{enabled:false,cooldownMs:0,lastAt:null,offset:0,reason:null,over:0}`；播放期間不會觸發護欄。
 `bias`(number) 片頭偏差 dB、`biasN`(number) 偏差樣本數、`biasConfidence`(number) 0..1 信賴度。
 
 其他：`outputLufs`(number|null) 使用者實際聽到的響度、`memKey`(string|null) 命中的影片記憶 key、
@@ -148,7 +145,7 @@ llmCache: { "host|title|channel": scene }
 ## 自動播放限制（最容易誤會的地方）
 - Chrome 規定：頁面沒被使用者互動過，**AudioContext 就無法啟動**；此時硬接管 `MediaElementSource` 會讓影片整支靜音。所以 `audioReady()` 在沒有互動時先試 `AudioContext.resume()`（400ms 競賽），失敗就延後到第一次互動（`gestureHandler`）。
 - **`chrome://flags/#autoplay-policy` 已在 Chrome 早期版本移除**，`navigator.getAutoplayPolicy` 在 Chrome 158 **不存在**（已實測）。唯一的全自動解法是啟動參數 `--autoplay-policy=no-user-gesture-required`（或企業原則，未驗證是否涵蓋 AudioContext）。
-- 引導頁提供「一鍵腳本」（`.bat`，只在 Chrome 捷徑加參數）與手動步驟；「立即檢測」會由 background 開一個 `example.com` 背景分頁，content script 在 `setup.force` 時實際探測並回報，隨後關閉分頁。
+- 引導頁提供 Windows `.bat` 腳本，在桌面建立專用 Chrome 捷徑並保留找到的 Chrome 捷徑啟動參數；不修改既有捷徑。使用者需完全關閉 Chrome，再用新捷徑重新開啟。手動步驟仍保留；「立即檢測」會由 background 開一個 `example.com` 背景分頁，content script 在 `setup.force` 時實際探測並回報，隨後關閉分頁。
 - 作者的電腦：工作列的 Chrome 捷徑已加參數；開始功能表那個需要系統管理員權限，**沒改**。瀏覽器自動化工具（browse）無法開 `chrome://` 頁面。
 
 ## 版本更新通知（只提醒，不自動更新／下載）
@@ -158,14 +155,14 @@ llmCache: { "host|title|channel": scene }
 - **不要**加 `update_url`、自動下載 ZIP 或自動覆寫檔案：使用者明確要求「不自動更新自動下載，讓使用者自己處理」。贊助連結（ECPAY／PayPal）在彈窗與選項頁底部，只是開啟網頁，不涉及任何上傳。
 
 ## 已知限制 / 風險
-- **B站 已用真實瀏覽器實測**（2026-12-16：播放、校準、同分頁換片、B站 內建響度正規化衝突）。仍未實測：YouTube、鎖定準確度、護欄是否過早/過晚、音量測試的測試音（真實錄音與後備合成音）是否貼近真實影片。
+- **B站 已用真實瀏覽器實測**（2026-12-16：播放、校準、同分頁換片、B站 內建響度正規化衝突）。仍未實測：YouTube、鎖定準確度、音量測試的測試音（真實錄音與後備合成音）是否貼近真實影片。
 - 假設 Chromium 的元素 `volume`/`muted` 會作用在 `MediaElementSource` 輸出之前；若不成立，音量鍵相對調整的邏輯要重寫。
 - `createMediaElementSource` 無法撤銷；跨來源媒體在接管前就要排除（`canHook`）。
 - **DRM／EME 媒體不接管**：`canHook(el)` 看到 `el.mediaKeys` 為真就回 false（`skipReason` 沿用 `'unsupported'`），避免受保護內容經 Web Audio 變靜音且無法復原。非 EME 站（`el.mediaKeys` 為 `null`）行為不變；實際 EME 站是否會靜音為推論，尚未實測。
 - **順序反過來（網站先接走元素）**：本擴充的 `Engine` 會擲例外並 `skip` → 不會卡死，但那一支影片沒有本擴充的處理；3.1.2 起彈窗會說明「網站自己接管了音訊…重新整理本頁會再試一次」（`skip:'occupied'`）。
 - **`mainworld.js` 需要 Chrome 111+**（MV3 `world:"MAIN"`）；它套用到所有網站，只影響「同一個元素被重複接管」這種原本就會擲例的情形。
 - **MAIN world 腳本不會注入到已經開著的分頁**：重新載入擴充功能後，既有分頁要重新整理才會套用 `mainworld.js`。
-- 沒有 AudioWorklet（很多網站 CSP 會擋），所以沒有前瞻式限幅，極短的爆音只靠軟限幅。
+- 音訊輸出只有校準後固定增益，不做波形限幅；超過數位滿刻度的極端峰值可能在瀏覽器或作業系統輸出端削波。
 - **接管不可逆這件事仍然存在**：`createMediaElementSource()` 撤不掉。修法是「只在 context 真的 running 時接管 ＋ 看住 context ＋ 卡住時自癒 ＋ `mainworld.js` 讓網站自己的音訊程式不會被我們的接管弄壞」，不是「可以隨時取消接管」。
 - **Chrome 對未封裝擴充功能會快取程式碼**：改完檔案必須到 `chrome://extensions` 按「重新載入」（或重開 Chrome）才會生效；單純重新整理分頁不會吃到新碼（已實測）。
 - **輸出裝置無法自動判定「是耳機還是喇叭」**：瀏覽器不提供目前預設輸出的名稱／類型（實測 Chrome 158：無權限時 `enumerateDevices()` 只回 1+1 個空白的預設裝置、`selectAudioOutput` 不存在）。只能靠 `devicechange` 事件偵測「有變動」再由使用者一鍵確認（耳機／喇叭／未指定）後分開記住；使用者沒點時仍共用同一份設定。`devicechange` 只代表某個裝置加入或移除（可能是麥克風、相機、藍芽 HFP/HFP 切換），不代表預設輸出真的換了。我們不呼叫 `setSinkId` 指定裝置（讓聲音跟著系統預設），所以也無從由 sinkId 反推。
@@ -174,11 +171,11 @@ llmCache: { "host|title|channel": scene }
 
 ## 開發與除錯
 - 沒有建置流程：直接改檔，到 `chrome://extensions` 按「重新載入」，再重新整理分頁。
-- 內容腳本日誌：DevTools Console 過濾 `[AutoLoudness]`（`hooked`、`scene →`、`locked`、`guard`、`learned`、`skip`）。
+- 內容腳本日誌：DevTools Console 過濾 `[AutoLoudness]`（`hooked`、`scene →`、`locked`、`learned`、`skip`）。
   其中 `網站重複接管同一個媒體元素 → 使用靜音替代節點` 來自 `mainworld.js`（MAIN world，頁面 Console 可見）：出現它是**正常**的，代表「本擴充先接管、網站（例如 B站 的響度正規化）拿到靜音替代節點」，沒有它反而可能代表順序反過來。
 - 修改 `content.js` 後務必跑 `node --check content.js`；它是單一 IIFE，新增功能請沿用現有的區段註解（`/* ── … ── */`）。程式碼規範與 Review 檢查清單見 `docs/code-style-and-review-checklist.md`（改程式／審查前先看）。
 - 查「擴充功能到底有沒有作用」：Console 過濾 `[AutoLoudness]`（`hooked` / `locked` / `ctx →` / `heal:`），或直接打 `__ALD()`。
-- **跨世界診斷橋**（自動化工具看不到隔離世界的 console 時用）：網址加上 `#ald-debug` 後，在頁面 main world 執行 `window.postMessage({type:'ald-status-probe'},'*')`，content script 會回傳 `{type:'ald-status', ...diagSnapshot()}`（含 `v0dB`、`volume`、`contentLufs`、`estLufs`、`targetLufs`、`outputLufs`、`guardOff`、`stallMs` 等）。沒有 `#ald-debug` 時完全不回應，一般使用者不受影響。
+- **跨世界診斷橋**（自動化工具看不到隔離世界的 console 時用）：網址加上 `#ald-debug` 後，在頁面 main world 執行 `window.postMessage({type:'ald-status-probe'},'*')`，content script 會回傳 `{type:'ald-status', ...diagSnapshot()}`（含 `v0dB`、`volume`、`contentLufs`、`estLufs`、`targetLufs`、`outputLufs`、`stallMs` 等）。沒有 `#ald-debug` 時完全不回應，一般使用者不受影響。
 - 改完檔案一定要在 `chrome://extensions` 按「重新載入」，否則 Chrome 還是跑舊碼。
 - **改動純邏輯要同時改 `core.js` 並跑測試**：`node tests/core.test.js`（Node 內建 assert、零外部依賴；`core.js` 同時被內容腳本與 service worker 使用）。
 - 檔案路徑含中文（`D:\下載\auto-loudness`），在 PowerShell 操作時注意編碼；寫入檔案用 UTF-8。
@@ -186,9 +183,7 @@ llmCache: { "host|title|channel": scene }
 - 修過的 bug 與根因寫在 `docs/`（例：`docs/2026-12-16-bilibili-switch-bugfix-mainworld.md`＝3.1.1 B站 換片卡死；該資料夾的舊報告有更正註記，先看新的）。
 
 ## 可能的下一步
-- 已評估但**刻意不做**（需先放寬產品原則或收益太小，使用者 2026-12-17 決定只做 P0）：
-  - `bias` 上限由 +8 放寬到 +12：只在安靜片頭型站台有幫助，且會改學習行為，先觀察。
-  - 即時護欄窗 10 → 8/6 區塊：只快 0.2–0.3 秒，收益太小。
+- 校準準確度的調整應以開頭有效區塊為依據；不要新增播放中的內容響度追蹤、峰值壓制或自動修正，除非使用者重新改變這項產品原則。
 - 在 YouTube 實測並依結果調整場景規則與頁面選擇器。
 - 把 `Engine` 的音訊迴圈（量測→增益）也抽成可測試的部分，用假訊號驗證「鎖定後不漂移」。
 - 引導頁與設定頁在 `settings` 改變時即時更新（目前靠 `visibilitychange`）。

@@ -4,7 +4,8 @@
   'use strict';
   const { $, storeGet, storeSet, setPill, setBar } = window.AL;
 
-  const STEP_NAMES = { autoplay: '讓它自動開始', pin: '釘選到工具列', target: '做一次音量測試' };
+  const STEP_NAMES = { pin: '釘選到工具列', target: '做一次音量測試' };
+  const STEP_NUMBERS = { pin: 2, target: 3 };
   const OPTIONAL_NAMES = { inc: '無痕模式也要用', advanced: '接 LLM 讓場景更準' };
 
   function pill(id, tone, text) { setPill($(id), tone, text); }
@@ -18,11 +19,11 @@
     // 目前的輸出裝置先看它自己的目標，沒設過就沿用共用目標（與 core.js 的 targetForDevice 同義）
 
     /* ① 自動啟動 */
-    let sAutoplay = 'todo';
-    if (setup.autoplay === true) { pill('st-autoplay', 'ok', '✓ 已開啟，完全自動'); sAutoplay = 'done'; }
-    else if (setup.dismissed) { pill('st-autoplay', 'idle', '已略過（每個新分頁點一下）'); sAutoplay = 'skipped'; }
-    else if (setup.autoplay === false) { pill('st-autoplay', 'warn', '尚未開啟'); sAutoplay = 'todo'; }
-    else { pill('st-autoplay', 'idle', '尚未檢測'); sAutoplay = 'todo'; }
+    let sAutoplay = 'skipped';
+    if (setup.autoplay === true) { pill('st-autoplay', 'ok', '✓ 全自動已開啟'); sAutoplay = 'done'; }
+    else if (setup.dismissed) pill('st-autoplay', 'idle', '已略過（受阻時點頁面）');
+    else if (setup.autoplay === false) pill('st-autoplay', 'idle', '選用：目前需要頁面互動');
+    else pill('st-autoplay', 'idle', '選用：受阻時點頁面即可');
 
     /* ③ 舒適音量 */
     let sTarget = 'todo';
@@ -51,7 +52,7 @@
   function applySteps(st) {
     const map = { 'step-autoplay': st.autoplay, 'step-pin': st.pin, 'step-target': st.target, 'step-incognito': st.inc };
     // 第一個還沒完成的必要步驟＝現在的位置
-    const required = ['autoplay', 'pin', 'target'];
+    const required = ['pin', 'target'];
     let currentAssigned = false;
     for (const k of required) {
       const id = 'step-' + k;
@@ -73,25 +74,24 @@
     const adv = $('step-advanced');
     if (adv) adv.dataset.state = 'todo';
 
-    // 進度條：只算三個必要步驟（略過也算處理過）
+    // 進度條只追蹤釘選與目標；全自動啟動是選用設定。
     const done = required.filter(k => st[k] === 'done' || st[k] === 'skipped').length;
     setBar($('progBar'), done, required.length, done === required.length ? 'ok' : '');
     $('progCount').textContent = done + '/' + required.length;
 
     const remain = required.filter(k => !(st[k] === 'done' || st[k] === 'skipped'));
     const next = $('progNext');
-    if (!remain.length) next.innerHTML = '<b>三個必要步驟都完成了 🎉</b>　現在直接去看影片就好。';
+    if (!remain.length) next.innerHTML = '<b>兩個必要步驟都完成了 🎉</b>　現在直接去看影片就好。';
     else {
       const first = remain[0];
-      next.innerHTML = '現在在<b>第 ' + (required.indexOf(first) + 1) + ' 步：' + STEP_NAMES[first] + '</b>。' +
+      next.innerHTML = '現在在<b>第 ' + STEP_NUMBERS[first] + ' 步：' + STEP_NAMES[first] + '</b>。' +
         '還差：' + remain.map(k => STEP_NAMES[k]).join('、') + '。';
     }
 
     // 每張卡片的「還差什麼」
     const todo = (id, text) => { const n = $(id); if (n) n.textContent = text; };
-    todo('todo-autoplay', st.autoplay === 'done' ? '已完成：之後開影片不用點任何東西。'
-      : st.autoplay === 'skipped' ? '已略過：每個新分頁點一下頁面就會開始。'
-      : '還差：選一個做法，然後按「立即檢測」確認。');
+    todo('todo-autoplay', st.autoplay === 'done' ? '已完成：影片開啟後會自動開始處理。'
+      : '選用：如果 Chrome 擋住音訊，在影片頁點一下即可開始；也可設定全自動模式。');
     todo('todo-pin', st.pin === 'done' ? '已完成：隨時可以看狀態、回報太大聲／太小聲。' : '還差：到工具列把 Auto Loudness 釘選起來。');
     todo('todo-target', st.target === 'done' ? '已完成：所有影片都會調成這個響度。' : '還差：做一次音量測試，存下你舒服的數值。');
     todo('todo-inc', st.inc === 'done' ? '已完成：無痕視窗也會自動調整。' : '選填：用無痕視窗看影片才需要。');
@@ -102,23 +102,35 @@
   $('copy-arg').addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(ARG);
-      $('msg-autoplay').textContent = '已複製參數，貼到 Chrome 捷徑「目標」欄位最後面（前面留一個空格）。';
+      $('msg-autoplay').textContent = '已複製參數。可貼到你要使用的 Chrome 捷徑「目標」欄位最後面（前面留一個空格）。';
     } catch { $('msg-autoplay').textContent = '請手動輸入：' + ARG; }
   });
 
-  // 只做一件事：在 Chrome 的捷徑（工作列、開始功能表、桌面）的啟動參數後面加上 ARG
+  // 建立專用桌面捷徑，保留找到的 Chrome 捷徑參數；不修改任何既有捷徑。
   const SCRIPT = [
     '@echo off',
-    'echo Auto Loudness: adding the autoplay argument to Chrome shortcuts...',
-    `powershell -NoProfile -ExecutionPolicy Bypass -Command "$arg='${ARG}'; $sh=New-Object -ComObject WScript.Shell; ` +
-    `$dirs=@($env:APPDATA+'\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar',$env:APPDATA+'\\Microsoft\\Windows\\Start Menu\\Programs',` +
-    `$env:ProgramData+'\\Microsoft\\Windows\\Start Menu\\Programs',[Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('CommonDesktopDirectory')); ` +
-    `$n=0; foreach($d in $dirs){ Get-ChildItem $d -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | ForEach-Object { try { ` +
-    `$l=$sh.CreateShortcut($_.FullName); if($l.TargetPath -match 'chrome\\.exe$' -and $l.Arguments -notmatch 'autoplay-policy'){ ` +
-    `$l.Arguments=($l.Arguments+' '+$arg).Trim(); $l.Save(); $n++; Write-Host ('OK   '+$_.FullName) } } ` +
-    `catch { Write-Host ('SKIP (no permission) '+$_.FullName) } } }; Write-Host ('Done. Shortcuts changed: '+$n)"`,
+    'echo Creating a dedicated Chrome shortcut for Auto Loudness...',
+    `powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $arg='${ARG}'; try { ` +
+    `$sh=New-Object -ComObject WScript.Shell; $desktop=[Environment]::GetFolderPath('Desktop'); $source=$null; ` +
+    `$dirs=@($desktop,($env:APPDATA+'\\Microsoft\\Windows\\Start Menu\\Programs'),` +
+    `($env:APPDATA+'\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar'),` +
+    `($env:ProgramData+'\\Microsoft\\Windows\\Start Menu\\Programs')); ` +
+    `foreach($d in $dirs){ if(Test-Path $d){ foreach($f in (Get-ChildItem -LiteralPath $d -Filter '*.lnk' -Recurse -File -ErrorAction SilentlyContinue)){ ` +
+    `try { $candidate=$sh.CreateShortcut($f.FullName); if($candidate.TargetPath -match '(?i)\\\\chrome\\.exe$'){ $source=$candidate; break } } catch {} } }; if($source){ break } }; ` +
+    `$target=$null; $shortcutArgs=''; $working=''; $icon=''; if($source){ $target=$source.TargetPath; $shortcutArgs=$source.Arguments; $working=$source.WorkingDirectory; $icon=$source.IconLocation }; ` +
+    `if(-not $target){ $paths=@(($env:LOCALAPPDATA+'\\Google\\Chrome\\Application\\chrome.exe'),` +
+    `($env:ProgramFiles+'\\Google\\Chrome\\Application\\chrome.exe'),` +
+    `([Environment]::GetFolderPath('ProgramFilesX86')+'\\Google\\Chrome\\Application\\chrome.exe')); ` +
+    `$target=$paths | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1; ` +
+    `if(-not $target){ $cmd=Get-Command chrome.exe -ErrorAction SilentlyContinue; if($cmd){ $target=$cmd.Source } } }; ` +
+    `if(-not $target){ throw 'Could not find Google Chrome. Install Chrome, then run this script again.' }; ` +
+    `if($shortcutArgs -notmatch '(?:^|\\s)--autoplay-policy(?:=|\\s)'){ $shortcutArgs=($shortcutArgs+' '+$arg).Trim() }; ` +
+    `if(-not $working){ $working=Split-Path -Parent $target }; $out=$sh.CreateShortcut((Join-Path $desktop 'Chrome - Auto Loudness.lnk')); ` +
+    `$out.TargetPath=$target; $out.Arguments=$shortcutArgs; $out.WorkingDirectory=$working; if($icon){ $out.IconLocation=$icon } else { $out.IconLocation=$target+',0' }; ` +
+    `$out.Save(); Write-Host 'Created: Chrome - Auto Loudness.lnk on the Desktop.'; Write-Host 'Close Chrome completely, then reopen it using this shortcut.' ` +
+    `} catch { Write-Host $_.Exception.Message; exit 1 }"`,
     'echo.',
-    'echo Now close Chrome completely (also from the system tray) and reopen it from a shortcut.',
+    'if errorlevel 1 echo Shortcut creation failed. Check that Chrome is installed and the Desktop is writable.',
     'pause'
   ].join('\r\n');
 
@@ -128,7 +140,7 @@
     a.download = 'auto-loudness-setup.bat';
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    $('msg-autoplay').textContent = '已下載 auto-loudness-setup.bat。請開啟它；Chrome 若提示檔案可能有風險，選「保留」。';
+    $('msg-autoplay').textContent = '已下載腳本。請開啟 auto-loudness-setup.bat 建立桌面專用捷徑；Chrome 若提示檔案可能有風險，選「保留」。';
   });
 
   $('check').addEventListener('click', async () => {
@@ -139,8 +151,8 @@
     try { r = await chrome.runtime.sendMessage({ type: 'checkAutoplay' }); } catch {}
     b.disabled = false;
     $('msg-autoplay').textContent =
-      r === true ? '✓ 檢測成功：已可全自動！之後直接看影片就好。' :
-      r === false ? '還沒生效：請確認已「完全關閉 Chrome」，並用加了參數的捷徑重新開啟。' :
+      r === true ? '✓ 全自動模式已生效。' :
+      r === false ? '還沒生效：請確認已完全關閉 Chrome，並用桌面的「Chrome - Auto Loudness」捷徑重新開啟。' :
       '沒有收到結果（可能無法連線 example.com）。打開任一網頁後再試一次。';
     refresh();
   });
